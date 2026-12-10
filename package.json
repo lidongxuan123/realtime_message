@@ -1,0 +1,32 @@
+{
+  "name": "caijing-zaobao",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "每日全球市场早报：定时抓取 A股/美股/币圈/期货/外汇/宏观数据，生成年轻化页面并发布到百家号",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "generate": "node scripts/run-once.js",
+    "cover": "node scripts/make-cover.js",
+    "images": "node scripts/make-images.js",
+    "publish": "node scripts/publish-once.js",
+    "publish:manual": "node scripts/publish-manual.js",
+    "publish:images": "node scripts/publish-images.js",
+    "daily:images": "npm run generate && npm run images && npm run publish:images",
+    "cron:images": "node scripts/cron-images.js",
+    "login": "node scripts/login-baijiahao.js",
+    "login:publish": "node scripts/login-publish.js",
+    "fix:existing": "node scripts/fix-existing.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "iconv-lite": "^0.7.3",
+    "node-cron": "^3.0.3",
+    "playwright": "^1.49.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
