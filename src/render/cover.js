@@ -4,14 +4,14 @@ import { chromium } from 'playwright';
  * 生成每日百家号封面（16:9，1200×675）。
  * 内容：日期 + 财经早报 + 品牌与栏目。
  */
-export async function renderCover(data, outPath) {
+export async function renderCover(data, outPath, options = {}) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({
       viewport: { width: 1200, height: 900 },
       deviceScaleFactor: 1,
     });
-    await page.setContent(coverHtml(data), { waitUntil: 'networkidle' });
+    await page.setContent(coverHtml(data, options), { waitUntil: 'networkidle' });
     await page.screenshot({ path: outPath });
     return outPath;
   } finally {
@@ -19,9 +19,12 @@ export async function renderCover(data, outPath) {
   }
 }
 
-function coverHtml(data) {
+function coverHtml(data, options = {}) {
   const date = escapeHtml(data.displayDate || '');
   const year = String(data.dateKey || '').slice(0, 4);
+  const title = escapeHtml(options.title || '财经早报');
+  const tag = escapeHtml(options.tag || 'DAILY MARKET BRIEF');
+  const sectors = escapeHtml(options.sectors || 'A股 · 美股 · 币圈 · 期货 · 外汇 · 宏观');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -82,15 +85,15 @@ function coverHtml(data) {
   <div class="cover">
     <div class="top">
       <div class="brand"><span class="mark">⚡</span><span>前沿分析</span></div>
-      <div class="tag">DAILY MARKET BRIEF</div>
+      <div class="tag">${tag}</div>
     </div>
     <div class="mid">
       <div class="eyebrow">MARKET SNAPSHOT</div>
       <div class="date">${date}</div>
-      <div class="title">财经早报</div>
+      <div class="title">${title}</div>
     </div>
     <div class="bottom">
-      <div class="sectors">A股 · 美股 · 币圈 · 期货 · 外汇 · 宏观<span class="year">${year}</span></div>
+      <div class="sectors">${sectors}<span class="year">${year}</span></div>
       <div class="bar"></div>
     </div>
   </div>

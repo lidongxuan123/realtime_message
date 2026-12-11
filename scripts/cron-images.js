@@ -6,7 +6,7 @@ import { config } from '../src/config.js';
 
 const ROOT = path.resolve('.');
 const LOG_FILE = path.join(ROOT, 'output', 'cron-images.log');
-const EXPRESSIONS = ['30 9 * * *', '0 15 * * *']; // 每天 09:30、15:00
+const EXPRESSIONS = ['0 10 * * *', '0 15 * * *']; // 每天 10:00、15:00
 const TIMEZONE = config.timezone || 'Asia/Shanghai';
 
 if (process.argv.includes('--check')) {
@@ -75,4 +75,4 @@ for (const expression of EXPRESSIONS) {
   log(`已注册定时任务：${expression}（${TIMEZONE}）`);
 }
 
-log('长图版定时发布已启动：每天 09:30、15:00');
+log('长图版定时发布已启动：每天 10:00、15:00');

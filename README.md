@@ -42,7 +42,10 @@ npm start
 | `article.txt` | 纯文本版，手动复制/发其他平台 |
 | `cover.png` | 每日封面（1200×900，4:3，日期 + 财经早报） |
 | `images/` | 整页长图版分段图片（8 张） |
+| `video/` | 9:16 / 16:9 配音视频 |
+| `audio/` | 分段配音 MP3 |
 | `data.json` | 原始结构化数据 |
+| `output/us-日期/` | 美股图片版（封面、4 张长图、数据、预览页） |
 
 ## 命令速查（package.json）
 
@@ -53,11 +56,19 @@ npm start
 | `npm run generate` | `node scripts/run-once.js` | 抓数据，生成预览页/文字版/封面/数据 | 先看当天效果 |
 | `npm run cover` | `node scripts/make-cover.js` | 只重做当天的 4:3 封面 | 换封面、补封面 |
 | `npm run images` | `node scripts/make-images.js` | 把预览页渲染成 8 张长图 | 发长图版前 |
+| `npm run video` | `node scripts/make-video.js` | 生成 9:16 / 16:9 配音视频 | 发视频、存档 |
 | `npm run publish` | `node scripts/publish-once.js` | 自动发布文字版（受 `PUBLISH_MODE` 控制） | 已登录、发文字版 |
 | `npm run publish:manual` | `node scripts/publish-manual.js` | 有头浏览器预填内容，人工点保存 | 自动保存被风控 |
 | `npm run publish:images` | `node scripts/publish-images.js` | 上传 8 张长图并直接发布；缺图会自动生成 | 发长图版 |
 | `npm run daily:images` | generate → images → publish:images | 一条命令完成长图版全流程 | 每天手动发 |
-| `npm run cron:images` | `node scripts/cron-images.js` | 常驻，每天 09:30 / 15:00 发长图版 | 定时自动发 |
+| `npm run cron:images` | `node scripts/cron-images.js` | 常驻，每天 10:00 / 15:00 发长图版 | 定时自动发 |
+| `npm run us:build` | `node scripts/make-us-images.js` | 抓美股+宏观，生成美股封面和 4 张长图 | 预览美股 |
+| `npm run us:publish` | `node scripts/publish-us-images.js` | 发布美股图片版 | 发布 |
+| `npm run us:images` | us:build + us:publish | 一条命令生成并发布美股图片版 | 每天美股 |
+| `npm run cron:us` | `node scripts/cron-us-images.js` | 常驻，每天 07:00 发美股图片版 | 定时美股 |
+| `npm run toutiao` | `node scripts/publish-toutiao.js` | 把最近的美股图片版发布到今日头条 | 多平台分发 |
+| `npm run toutiao -- --main` | 同上，改用主早报图片版 | 发布主早报 |
+| `npm run toutiao:login` | `node scripts/login-toutiao.js` | 单独登录今日头条 | 首次/登录失效 |
 | `npm run login` | `node scripts/login-baijiahao.js` | 扫码登录，保存登录态 | 首次、登录失效 |
 | `npm run login:publish` | `node scripts/login-publish.js` | 同一会话扫码 + 发布文字版 | 推荐文字版 |
 | `npm run fix:existing -- <文章ID>` | `node scripts/fix-existing.js` | 修改已发布文章并重新发布 | 修文、换排版 |
@@ -88,7 +99,7 @@ npm run daily:images
 npm run cron:images
 ```
 
-常驻运行后每天 **09:30、15:00** 自动执行长图版流程；日志在 `output/cron-images.log`。需要长期常驻可用：
+常驻运行后每天 **10:00、15:00** 自动执行长图版流程；日志在 `output/cron-images.log`。需要长期常驻可用：
 
 ```bash
 pm2 start scripts/cron-images.js --name zaobao-images
@@ -127,7 +138,7 @@ npm run fix:existing -- 1884199188158844942
 - 发布/上传图片会打开**有头浏览器**，建议在带桌面的 Windows 会话里运行。
 - `publish` / `login:publish` 受 `.env` 的 `PUBLISH_MODE` 控制；`publish:images` 是**直接发布**，不走草稿模式。
 - `cron:images` 需要进程常驻；终端关掉任务就停了，长期运行用 pm2 或 Windows 任务计划。
-- `npm start` 的 07:30 文字版定时与 `cron:images` 的 09:30/15:00 长图定时互不影响；只想要长图时，把 `.env` 的 `CRON_ENABLED` 设为 `false`。
+- `npm start` 的 07:30 文字版定时与 `cron:images` 的 10:00/15:00 长图定时互不影响；只想要长图时，把 `.env` 的 `CRON_ENABLED` 设为 `false`。
 
 ## 定时与发布
 
@@ -140,6 +151,7 @@ CRON_SCHEDULE=30 7 * * *      # 每天 07:30
 CRON_ENABLED=true
 PUBLISH_MODE=draft            # draft 存草稿 | publish 直接发 | off 只生成
 HEADLESS=true                 # 登录后保持 true
+TTS_VOICE=zh-CN-XiaoxiaoNeural  # 视频配音音色
 ```
 
 `npm start` 后每天到点会：抓数据 → 生成页面 → 按 `PUBLISH_MODE` 投递百家号。
@@ -201,13 +213,88 @@ npm run daily:images
 
 如果 `images/manifest.json` 不存在（图片被清理或还没生成），`publish:images` 会自动先执行一次 `images` 再发布。
 
-### 每天 09:30 / 15:00 自动发布长图版
+### 视频生成（9:16 + 16:9，带配音）
+
+```bash
+npm run video
+```
+
+会为每个板块生成一段 Edge TTS 配音，并用长图合成两条视频：
+
+| 文件 | 规格 |
+| --- | --- |
+| `output/日期/video/video-9x16.mp4` | 1080×1920 竖屏 |
+| `output/日期/video/video-16x9.mp4` | 1920×1080 横屏 |
+
+- 配音默认 `zh-CN-XiaoxiaoNeural`，可在 `.env` 用 `TTS_VOICE` 更换
+- 长图会自动「按宽度铺满 + 缓慢下移」，短图用模糊背景居中，保证文字可读
+- 如果 `images/` 不存在会自动先生成
+- 需要网络访问 Edge TTS；ffmpeg 由 `@ffmpeg-installer/ffmpeg` 提供
+- 视频目前只生成到本地；百家号视频发布是独立入口，暂未自动适配
+
+#### 可选音色（Edge TTS 中文）
+
+| 音色 ID | 性别 | 特点 | 适合 |
+| --- | --- | --- | --- |
+| `zh-CN-XiaoxiaoNeural` | 女 | 温暖自然（默认） | 通用早报 |
+| `zh-CN-XiaoyiNeural` | 女 | 活泼 | 轻松风格 |
+| `zh-CN-YunxiNeural` | 男 | 阳光、年轻 | 年轻财经 |
+| `zh-CN-YunjianNeural` | 男 | 有激情 | 气势口播 |
+| `zh-CN-YunyangNeural` | 男 | 专业、可靠 | 新闻播报 |
+| `zh-CN-YunxiaNeural` | 男 | 偏可爱 | 科普、轻松 |
+| `zh-CN-liaoning-XiaobeiNeural` | 女 | 东北话、幽默 | 方言趣味 |
+| `zh-CN-shaanxi-XiaoniNeural` | 女 | 陕西话、明亮 | 方言趣味 |
+| `zh-HK-HiuGaaiNeural` | 女 | 粤语 | 香港受众 |
+| `zh-HK-HiuMaanNeural` | 女 | 粤语 | 香港受众 |
+| `zh-HK-WanLungNeural` | 男 | 粤语 | 香港受众 |
+| `zh-TW-HsiaoChenNeural` | 女 | 台湾国语 | 台湾受众 |
+| `zh-TW-HsiaoYuNeural` | 女 | 台湾国语 | 台湾受众 |
+| `zh-TW-YunJheNeural` | 男 | 台湾国语 | 台湾受众 |
+
+`.env` 示例：
+
+```ini
+TTS_VOICE=zh-CN-YunyangNeural
+TTS_RATE=+5%          # 可选：语速
+TTS_PITCH=+0Hz        # 可选：音调
+TTS_VOLUME=+0%        # 可选：音量
+```
+
+改完重新执行 `npm run video`。脚本会按「音色 + 参数 + 文案」重新生成配音，不会复用旧音色缓存。
+
+### 美股行情图片版（每天 07:00）
+
+```bash
+npm run us:images
+```
+
+- 内容：三大指数、七大巨头、QQQ/SPY 资金、指数 KDJ、美国宏观 + 地缘/战争要闻
+- 封面：日期 + 美股行情（4:3）
+- 输出：`output/us-日期/`（`cover.png`、`images/`、`data.json`、`page.html`）
+- 单独生成 / 发布：`npm run us:build` / `npm run us:publish`
+- 定时：`npm run cron:us`，每天 **07:00**（Asia/Shanghai），日志 `output/cron-us-images.log`
+- 同样需要有效登录态和有头浏览器
+
+### 发布到今日头条（自动填充 + 发布）
+
+```bash
+npm run toutiao
+```
+
+- 默认发布最近生成的美股图片版；`npm run toutiao -- --main` 发布主早报图片版
+- 自动流程：填标题 → 写引导语 → 上传 4 张长图 → 自动选封面 → 点「预览并发布」→「确认发布」
+- 首次/登录失效会打开头条登录页，扫码后自动继续
+- 登录态保存在 `.toutiao-profile/`，已加入 `.gitignore`
+- 头条没有公开投稿 API；若编辑器改版导致自动步骤失败，窗口会保持打开，可手动补充后发布
+- 发布后在「创作 → 文章」查看状态（审核中 / 已发布）
+
+### 每天 10:00 / 15:00 自动发布长图版
 
 ```bash
 npm run cron:images
 ```
 
-常驻运行后，按 `Asia/Shanghai` 每天 **09:30、15:00** 自动执行：
+常驻运行后，按 `Asia/Shanghai` 每天 **10:00、15:00** 自动执行：
 
 1. 抓取最新数据并生成文字版/封面
 2. 渲染 8 张长图
