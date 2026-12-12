@@ -8,6 +8,7 @@
 - 期货：金、银、铜、铝、原油、碳酸锂，较前一日涨跌
 - 外汇：人民币兑 8 种主要货币
 - 宏观：中美要闻（东方财富 + 新浪 7×24，自动分类）
+- 热点速递：每 1.15 小时抓取中外公开来源，从经济/美股/A股/战争/石油/七巨头/黄仁勋/美联储/CPI/PPI/加息等主线中选出**最热的一条**，封面使用「热点事件 + 时间」，正文只围绕这一条写「事情是什么 / 会产生哪些影响 / 后续还应该关注哪些方面」
 
 ## 快速开始
 
@@ -51,94 +52,403 @@ npm start
 
 | 命令 | 实际执行 | 作用 | 使用场景 |
 | --- | --- | --- | --- |
-| `npm start` | `node src/server.js` | 启动控制台 + 每日 07:30 文字版定时 | 服务器常驻、网页预览 |
-| `npm run dev` | `node --watch src/server.js` | 开发模式，代码改动自动重启 | 调试代码 |
+| `npm start` | `node src/server.js` | 启动控制台 + 每日 07:30 文字版定时 | 服务器常驻 |
+| `npm run login` | `node scripts/login-baijiahao.js` | 扫码登录百家号，保存登录态 | 首次、登录失效 |
 | `npm run generate` | `node scripts/run-once.js` | 抓数据，生成预览页/文字版/封面/数据 | 先看当天效果 |
-| `npm run cover` | `node scripts/make-cover.js` | 只重做当天的 4:3 封面 | 换封面、补封面 |
-| `npm run images` | `node scripts/make-images.js` | 把预览页渲染成 8 张长图 | 发长图版前 |
-| `npm run video` | `node scripts/make-video.js` | 生成 9:16 / 16:9 配音视频 | 发视频、存档 |
-| `npm run publish` | `node scripts/publish-once.js` | 自动发布文字版（受 `PUBLISH_MODE` 控制） | 已登录、发文字版 |
-| `npm run publish:manual` | `node scripts/publish-manual.js` | 有头浏览器预填内容，人工点保存 | 自动保存被风控 |
-| `npm run publish:images` | `node scripts/publish-images.js` | 上传 8 张长图并直接发布；缺图会自动生成 | 发长图版 |
-| `npm run daily:images` | generate → images → publish:images | 一条命令完成长图版全流程 | 每天手动发 |
-| `npm run cron:images` | `node scripts/cron-images.js` | 常驻，每天 10:00 / 15:00 发长图版 | 定时自动发 |
-| `npm run us:build` | `node scripts/make-us-images.js` | 抓美股+宏观，生成美股封面和 4 张长图 | 预览美股 |
-| `npm run us:publish` | `node scripts/publish-us-images.js` | 发布美股图片版 | 发布 |
-| `npm run us:images` | us:build + us:publish | 一条命令生成并发布美股图片版 | 每天美股 |
-| `npm run cron:us` | `node scripts/cron-us-images.js` | 常驻，每天 07:00 发美股图片版 | 定时美股 |
-| `npm run toutiao` | `node scripts/publish-toutiao.js` | 把最近的美股图片版发布到今日头条 | 多平台分发 |
-| `npm run toutiao -- --main` | 同上，改用主早报图片版 | 发布主早报 |
-| `npm run toutiao:login` | `node scripts/login-toutiao.js` | 单独登录今日头条 | 首次/登录失效 |
-| `npm run login` | `node scripts/login-baijiahao.js` | 扫码登录，保存登录态 | 首次、登录失效 |
-| `npm run login:publish` | `node scripts/login-publish.js` | 同一会话扫码 + 发布文字版 | 推荐文字版 |
-| `npm run fix:existing -- <文章ID>` | `node scripts/fix-existing.js` | 修改已发布文章并重新发布 | 修文、换排版 |
+| `npm run images` | `node scripts/make-images.js` | 把早报渲染成 8 张长图 | 发长图版前 |
+| `npm run publish` | `node scripts/publish-once.js` | 发布文字版，受 `PUBLISH_MODE` 控制 | 发文字版 |
+| `npm run publish:images` | `node scripts/publish-images.js` | 上传长图并直接发布 | 发长图版 |
+| `npm run us:build` | `node scripts/make-us-images.js` | 抓美股+宏观，生成美股封面和长图 | 预览美股 |
+| `npm run us:publish` | `node scripts/publish-us-images.js` | 发布美股图片版 | 发布美股 |
+| `npm run hot:build` | `node scripts/hot-build.js` | 抓热点，生成封面和 3–4 张长图，不发布 | 预览热点 |
+| `npm run hot:publish` | `node scripts/hot-publish.js` | 发布最近一次热点到百家号 | 手动补发 |
+| `npm run hot:run` | `node scripts/hot-topic.js` | 按关键词生成 + 校验 + 必要时 agent + 发布 | 立即发一条 |
+| `npm run hot:draft` | `node scripts/hot-topic.js --draft` | 生成并保存到百家号草稿 | 先审稿 |
+| `npm run hot:agent` | `node scripts/hot-agent-topic.js` | 用预置专题生成并发布 | 分析型专题 |
+| `npm run hot:agent:toutiao -- --topic=<专题>` | `node scripts/hot-agent-toutiao.js` | 生成 agent 专题并只发今日头条 | 头条分发 |
+| `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 抗量子/加密货币固定入口 | 固定主题 |
+| `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=抗量子加密对加密货币的影响 --draft` | 生成并存草稿 | 先审稿 |
+| `npm run hot:quantum:toutiao` | `node scripts/hot-agent-toutiao.js --topic=抗量子加密对加密货币的影响` | 只生成并发布到今日头条 | 头条分发 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟生成并发布 | 热点定时 |
+| `npm run toutiao:login` | `node scripts/login-toutiao.js` | 登录今日头条 | 首次/登录失效 |
+| `npm run toutiao:hot` | `node scripts/publish-toutiao.js --hot` | 把最近热点发到今日头条 | 热点分发 |
+| `npm run fix:existing -- <文章ID>` | `node scripts/fix-existing.js` | 修改已发布文章并重新发布 | 修文 |
 
-### 怎么选命令
+### 常用流程
 
 **首次使用**
 
 ```bash
 npm install
 npx playwright install chromium
-cp .env.example .env
 npm run login
 npm run generate
 ```
 
-**每天手动发长图版（推荐，完整保留科技感）**
+**每天发早报**
 
 ```bash
-npm run daily:images
-```
-
-等价于：抓数据 → 生成 8 张长图 → 上传图片 → 设置封面 → 发布「（长图版）」文章。
-
-**每天定时发长图版**
-
-```bash
-npm run cron:images
-```
-
-常驻运行后每天 **10:00、15:00** 自动执行长图版流程；日志在 `output/cron-images.log`。需要长期常驻可用：
-
-```bash
-pm2 start scripts/cron-images.js --name zaobao-images
-pm2 save
+npm run generate
+npm run images
+npm run publish:images
 ```
 
 **只发文字版**
 
 ```bash
-npm run login:publish        # 推荐：扫码 + 发布一条命令完成
-# 或已有登录态时
+npm run login   # 登录失效时
 npm run publish
 ```
 
-文字版更利于搜索收录，但百家号会简化样式；`PUBLISH_MODE=draft` 时存草稿，`publish` 时直接发布。
-
-**先看效果 / 只换封面**
+**美股图片版**
 
 ```bash
-npm run generate      # 生成预览页和文字版
-npm start             # 浏览器打开 http://localhost:3000/preview
-npm run cover         # 只重新生成 4:3 封面
+npm run us:build
+npm run us:publish
+```
+
+**热点速递**
+
+```bash
+# 生成 + 校验 + 必要时 agent 重生成 + 发布
+npm run hot:run -- --keyword=黄仁勋
+npm run hot:run -- --format=format-2 --keyword=抗量子加密对加密货币的影响
+npm run hot:run -- --keyword=黄仁勋 --draft
+```
+
+**今日头条**
+
+```bash
+npm run toutiao:login
+npm run toutiao:hot
 ```
 
 **修改已发布文章**
 
 ```bash
-npm run fix:existing -- 1884199188158844942
+npm run fix:existing -- 文章ID
 ```
-
-需要先在「内容管理」或作品链接里找到文章 ID；脚本会打开编辑页，用最新正文替换后重新发布。
 
 ### 使用注意
 
-- 所有发布命令都需要**有效的百家号登录态**；登录失效时先 `npm run login`。
-- 发布/上传图片会打开**有头浏览器**，建议在带桌面的 Windows 会话里运行。
-- `publish` / `login:publish` 受 `.env` 的 `PUBLISH_MODE` 控制；`publish:images` 是**直接发布**，不走草稿模式。
-- `cron:images` 需要进程常驻；终端关掉任务就停了，长期运行用 pm2 或 Windows 任务计划。
-- `npm start` 的 07:30 文字版定时与 `cron:images` 的 10:00/15:00 长图定时互不影响；只想要长图时，把 `.env` 的 `CRON_ENABLED` 设为 `false`。
+- 所有发布命令都需要有效的百家号登录态；登录失效时先 `npm run login`。
+- 发布/上传图片会打开有头浏览器，建议在带桌面的 Windows 会话里运行。
+- `publish` 受 `PUBLISH_MODE` 控制；`publish:images`、`hot:publish`、`hot:run` 是直接发布。
+- `cron:hot` 需要进程常驻；长期运行用 pm2。
+- 需要旧版长图定时、视频、手动发布等脚本时，可以直接运行 `node scripts/...`。
+
+
+## 热点速递（每 1.15 小时）
+
+### 首次执行（按顺序）
+
+```bash
+# 1. 安装依赖（已安装可跳过）
+npm install
+npx playwright install chromium
+
+# 2. 首次使用先扫码登录百家号，登录态保存在 .baijiahao-profile/
+npm run login
+
+# 3. 只生成，不发布，先检查封面和长图
+npm run hot:build
+
+# 4a. 保存到百家号草稿箱（推荐先审稿，不公开发布）
+npm run hot:draft
+
+# 4b. 直接发布最近一次生成的内容到百家号
+npm run hot:publish
+```
+
+解释：
+
+1. `npm install` + `npx playwright install chromium`：安装项目依赖和 Playwright 浏览器，首次部署或换机器时执行。
+2. `npm run login`：打开有头浏览器扫码登录百家号，登录态写入 `.baijiahao-profile/`；之后发布、定时任务都复用这份登录态。登录失效时重新执行一次即可。
+3. `npm run hot:build`：只抓取热点和行情，选出最热的一条，生成 `output/hot-日期-时分秒/` 下的 `cover.png`、3–4 张长图和 `data.json`，**不会发到百家号**。适合先检查封面事件、排版和分析内容。
+4. `npm run hot:draft`：生成后上传 3–4 张长图、设置封面，并点击「存草稿」保存到百家号草稿箱，**不会公开发布**；适合先审稿。`npm run hot:publish` 则是读取 `output/latest-hot.json` 指向的最新生成结果，上传图片、设置封面并直接发布；发布成功后会写入 `output/hot-published.json`，用于下一轮去重。
+
+### 常驻定时（每 1.15 小时自动发布）
+
+```bash
+# 启动定时器：默认启动即跑一轮，之后每 69 分钟（1.15 小时）一轮
+npm run cron:hot
+
+# 只跑一轮，跑完退出（适合手动补发 / 测试）
+npm run cron:hot -- --now
+
+# 启动时不立刻跑，等第一个 69 分钟后再执行
+npm run cron:hot -- --no-initial
+
+# 查看当前间隔、时区、是否发布
+npm run cron:hot -- --check
+
+# 只生成不发布（调试推荐）
+HOT_PUBLISH=false npm run cron:hot -- --now
+```
+
+解释：
+
+- `npm run cron:hot`：进程常驻，内部依次调用 `scripts/hot-build.js` 和 `scripts/hot-publish.js`；每轮完成后再等待 69 分钟进入下一轮，避免任务重叠。终端关闭进程就停止，长期运行请用 pm2。
+- `-- --now`：立即执行一轮，完成后退出，不会进入循环。发布失败时退出码为非 0，便于外部脚本判断。
+- `-- --no-initial`：启动后不立即跑，适合在指定时间窗口前预热进程。
+- `-- --check`：只打印 `intervalMinutes`、`timezone`、`publish` 等配置，不抓数据、不发布。
+- `HOT_PUBLISH=false`：只生成封面和长图，跳过百家号发布，适合先观察内容质量。
+
+后台常驻（推荐）：
+
+```bash
+pm2 start scripts/cron-hot.js --name hot-brief
+pm2 save
+pm2 logs hot-brief        # 查看运行日志
+```
+
+### 指定关注词（追单个人物/公司/主题）
+
+```bash
+# 只从提到「黄仁勋 / Jensen Huang / 英伟达 / Nvidia」的新闻里选最热的一条
+npm run hot:build -- --keyword=黄仁勋
+npm run hot:publish
+```
+
+也可以用环境变量：
+
+```bash
+HOT_FOCUS_KEYWORD=黄仁勋 npm run hot:build
+```
+
+指定关注词时会优先精确命中「黄仁勋 / Jensen Huang」的标题，没有才退到英伟达相关新闻；如果完全找不到，会直接报错并提示换关键词。`--keyword` 同样适用于 `hot:draft` 的生成阶段。
+
+### 一键按关键词生成并发布
+
+```bash
+# 抗量子 / 加密货币，format-2，生成后直接发布
+npm run hot:run -- --keyword=抗量子和加密货币 --format=format-2
+
+# 黄仁勋，使用默认内容结构
+npm run hot:run -- --keyword=黄仁勋
+
+# 只存草稿
+npm run hot:run -- --keyword=黄仁勋 --draft
+```
+
+`hot:run` 会先按参数生成内容，再调用发布：
+
+- 生成参数：`--keyword`、`--format`、`--article-template`、`--cover-template`
+- 发布参数：`--draft`、`--dry-run`、`--article-id`
+
+等价的两步命令：
+
+```bash
+npm run hot:build -- --format=format-2 --keyword=抗量子和加密货币
+npm run hot:publish
+```
+
+### 内容校验与 agent 兜底
+
+`hot:run` / `hot:run` 生成后会先做 agent 审核，审核结果写入 `data.json` 的 `agentReview`：
+
+1. **内容不对则重新生成**
+   - 检查事件是否覆盖关键词的两侧，例如「抗量子加密对加密货币的影响」要求同时覆盖「抗量子加密」和「加密货币」。
+   - 检查「发生了什么」长度和影响分析是否完整。
+   - 已知分析型专题自动改用 agent 生成；其他关键词会去掉关键词重试一次，仍不对则阻止发布。
+2. **内容正确时补充**
+   - agent 会补充关键数字、涉及主体、影响主线和后续关注。
+3. **自动插入重要内容**
+   - 补充内容以「补充要点」形式自动插入「事情是什么」卡片，长图直接可见。
+
+手工触发 agent 专题：
+
+```bash
+npm run hot:agent -- --topic=抗量子加密对加密货币的影响
+npm run hot:agent -- --topic=抗量子加密对加密货币的影响 --draft
+npm run hot:agent -- --topic=抗量子加密对加密货币的影响 --no-publish
+```
+
+抗量子 / 加密货币固定命令：
+
+```bash
+# 生成并发布（校验不通过会自动切换 agent 专题）
+npm run hot:quantum
+
+# 直接用 agent 专题生成并发布
+npm run hot:agent -- --topic=抗量子加密对加密货币的影响
+
+# 存草稿
+npm run hot:quantum:draft
+
+# 只生成预览，不发布
+npm run hot:agent -- --topic=抗量子加密对加密货币的影响 --no-publish
+```
+
+`hot:quantum` 等价于：
+
+```bash
+npm run hot:run -- --format=format-2 --keyword=抗量子加密对加密货币的影响
+```
+
+发布到今日头条：
+
+```bash
+# 生成 agent 专题并发布到头条（不重复发百家号）
+npm run hot:quantum:toutiao
+
+# 如果 latest-hot 已经是最新 agent 内容，也可以直接发头条
+npm run toutiao:hot
+```
+
+通用主题发头条：
+
+```bash
+npm run hot:agent -- --topic=<主题> --no-publish
+npm run toutiao:hot
+```
+
+如果普通发布被内容校验拦截，确认内容后可以用 `npm run hot:publish -- --force` 强制发布。没有预置知识的主题也不会报错：agent 会按主题类型（宏观、公司、地缘、商品、加密、量子）生成通用分析框架，再交给分析与渲染流程。例如：
+
+```bash
+npm run hot:agent -- --topic=美联储2027年加息预期
+```
+
+当前内置专题：`抗量子加密对加密货币的影响`，agent 专题默认使用 format-1（事情 + 整体影响）。
+
+### 随机模板（10 套正文 + 10 套封面）
+
+每次生成会从 10 套正文模板和 10 套封面模板中随机各选一套，并尽量避开上一次用过的模板；最近使用的模板 ID 记录在 `output/hot-templates.json`。
+
+正文和封面模板 ID 相同：
+
+| ID | 正文风格 | 封面版式 |
+| --- | --- | --- |
+| `violet-neon` | 紫霓虹，深色科技头图 | 左侧排版，深色渐变 |
+| `ocean-blue` | 深海蓝，蓝色科技 | 居中排版 |
+| `emerald` | 翡翠绿，左侧色条 | 左侧分栏 |
+| `sunset` | 落日橙，纯色大标题 | 橙色渐变 |
+| `rose` | 玫瑰粉，浅色头图 | 杂志风 |
+| `midnight-gold` | 午夜金，深色头图 | 金色网格 |
+| `graphite` | 石墨报刊，衬线字体 | 极简白框 |
+| `cream-editorial` | 奶油杂志，衬线字体 | 报刊风 |
+| `cyan-tech` | 青色科技，左侧色条 | 玻璃拟态 |
+| `amber-finance` | 琥珀财经，浅色头图 | 对角分割 |
+
+指定模板生成（不指定则随机）：
+
+```bash
+npm run hot:build -- --article-template=ocean-blue --cover-template=rose
+```
+
+也可以用环境变量：
+
+```bash
+HOT_ARTICLE_TEMPLATE=graphite HOT_COVER_TEMPLATE=graphite npm run hot:build
+```
+
+每套正文模板自带多条导语，生成时随机选一条并避开上一条，避免每次开头的说明文字完全相同。随机模板同样适用于 `hot:draft`、`hot:run` 和 `cron:hot` 的每次生成。
+
+### 内容结构模板（新增 3 套）
+
+除视觉模板外，每次生成还会随机选一套内容结构：
+
+| 格式 ID | 内容 |
+| --- | --- |
+| `full` | 事情是什么 + 对美股影响 + 对A股影响 + 后续关注（原有完整版） |
+| `format-1` | 模板1：事情是什么 + 整体影响（不区分美股/A股） |
+| `format-2` | 模板2：只写发生了什么 |
+| `format-3` | 模板3：发生了什么 + 发生的原因 |
+
+`format-1` 的「发生了什么」会扩展到约 180–280 字，补充事件主体、关键数字、市场反应和背景信息；`format-3` 会优先从标题/摘要里提取「由于 / 因为 / 受……影响 / 原因是……」等因果句，提取不到时用主题映射补充，并标注「推断」。
+
+标题会跟着结构变化：完整版「对美股与A股影响」、模板1「事情与整体影响」、模板2「发生了什么」、模板3「发生了什么、为什么」。
+
+指定内容结构：
+
+```bash
+npm run hot:build -- --format=format-1
+npm run hot:build -- --format=format-2
+npm run hot:build -- --format=format-3
+```
+
+也可以用环境变量：
+
+```bash
+HOT_FORMAT=format-3 npm run hot:build
+```
+
+内容结构和视觉模板各自随机，互不影响；最近使用的结构记录在 `output/hot-templates.json`。
+
+### 发布示例：黄仁勋热点
+
+```bash
+# 1. 只从黄仁勋相关新闻里生成一条内容（不发布）
+npm run hot:build -- --keyword=黄仁勋
+
+# 2. 检查 output/latest-hot.json 指向的目录，确认封面和 3–4 张长图
+#    长图文末会自动带 #股票投资# #实时国际消息#
+
+# 3. 直接发布到百家号
+npm run hot:publish
+
+# 4. 如果只想存草稿，把第 3 步换成
+npm run hot:publish -- --draft
+```
+
+发布成功后终端会打印文章 ID 和状态，同时写入 `output/hot-published.json`；发布正文开头和页脚也会带上 `#股票投资# #实时国际消息#`。
+
+### 发布到今日头条
+
+```bash
+# 把 latest-hot.json 指向的最近一条热点发到今日头条
+npm run toutiao:hot
+
+# 不等待人工确认，发布后直接结束（适合自动化）
+npm run toutiao:hot -- --no-wait
+```
+
+今日头条发布的是热点速递的 3–4 张长图，正文会带事件时间、当前模板导语和 `#股票投资# #实时国际消息#`。如果专用封面上传未触发，会使用头条自动封面。
+
+### 命令说明
+
+| 命令 | 实际执行 | 解释 | 使用场景 |
+| --- | --- | --- | --- |
+| `npm run hot:build` | `node scripts/hot-build.js` | 生成热点内容，不发布 | 预览 |
+| `npm run hot:publish` | `node scripts/hot-publish.js` | 发布最新生成内容到百家号 | 手动补发 |
+| `npm run hot:run` | `node scripts/hot-topic.js` | 生成 + 校验 + agent 补充/重生成 + 发布 | 立即发一条 |
+| `npm run hot:draft` | `node scripts/hot-topic.js --draft` | 生成并存草稿 | 先审稿 |
+| `npm run hot:agent` | `node scripts/hot-agent-topic.js` | 用预置专题生成并发布 | 分析型专题 |
+| `npm run hot:agent:toutiao -- --topic=<专题>` | `node scripts/hot-agent-toutiao.js` | 生成 agent 专题并只发今日头条 | 头条分发 |
+| `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 固定主题生成并发布 | 抗量子/加密货币 |
+| `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=... --draft` | 固定主题存草稿 | 先审稿 |
+| `npm run hot:quantum:toutiao` | agent 生成 + `publish-toutiao.js --hot` | 固定主题发今日头条 | 头条分发 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟自动生成并发布 | 长期运营 |
+| `npm run cron:hot -- --now` | 同上，跑一轮后退出 | 立即执行一次 | 测试 |
+| `npm run cron:hot -- --check` | 同上，只打印配置 | 查看间隔和发布开关 | 排查配置 |
+
+### 流程与输出
+
+- **数据源**：国内东方财富、新浪财经 7×24；海外 CNBC（Top / Markets / Economy / World / Oil / Asia / Tech）、MarketWatch、WSJ Markets / World、Nasdaq、OilPrice，以及美联储、欧洲央行、美国能源信息署（EIA）、美国证监会（SEC）等官方公开源。同一事件被中外来源同时报道时会合并去重。
+- **选事件**：先按来源权重、时效、关键词、涨跌词综合打分，再优先从命中「经济、美股、A股、战争、石油、七巨头、黄仁勋、美联储、CPI、PPI、加息、降息、通胀、非农、关税、财报、英伟达、黄金」等主线的新闻里挑**最热的一条**；同一事件默认 24 小时内不重复发布或存草稿（`HOT_DEDUPE_HOURS`），已用过则自动顺延到下一条未使用的热点。
+- **正文结构**：只写这一条热点，固定三部分——**事情是什么**（根据事件类型自动生成：公司/人物、宏观数据、地缘局势、政策监管、大宗商品、市场行情，分别展示事件经过、涉及主体、关键数字、市场反应等字段）、**会产生哪些影响**（对美股、对A股分别给出利好板块/利空板块及传导逻辑、推演逻辑；只保留与事件相关的原油/黄金价格）、**后续还应该关注哪些方面**（验证清单与分析置信度）。长图文末和百家号发布正文会固定带上 `#股票投资# #实时国际消息#` 话题。
+- **封面**：热点事件标题 + 北京时间 + 对美股/A股方向（1200×900），英文事件自动翻译成中文；10 套封面版式每次随机选择。
+- **正文样式**：10 套正文模板（配色、头图、栏目标题、卡片圆角、字体）每次随机选择，尽量不连续使用同一套。
+- **分析**：规则引擎识别主题（美联储、通胀、地缘冲突、原油供给、黄金、科技财报、A股政策、关税、汇率、大宗商品等），输出对美股和 A股的利多/利空判断、利好与利空板块的传导逻辑、推演逻辑和验证清单；指数涨跌等与事件无关的行情不再堆砌。分析不依赖大模型 API，属于结构化推演，不构成投资建议。
+- **输出目录**：`output/hot-日期-时分秒/`
+  - `cover.png`：封面（热点事件 + 时间）
+  - `images/`：3–4 张长图（头图、事情是什么、影响/原因、页脚，按内容模板）
+  - `data.json`：原始结构化数据（事件、分类、行情、分析）
+  - `page.html`：手机端预览页
+- **状态文件**：`output/latest-hot.json` 指向最新一次生成；`output/hot-published.json` 记录已发布事件；`output/hot-drafted.json` 记录已存草稿事件（下一轮会自动避开）；`output/cron-hot.log` 为定时器日志。
+
+### `.env` 配置
+
+```ini
+HOT_INTERVAL_MINUTES=69   # 1.15 小时 = 69 分钟
+HOT_RUN_ON_START=true     # 启动时先跑一轮
+HOT_PUBLISH=true          # false = 只生成不发布
+HOT_DEDUPE_HOURS=24       # 同一事件去重窗口
+HOT_TRANSLATE=true        # 英文标题自动翻译，失败回退原文
+HOT_KEEP_DIRS=72          # 保留最近多少个热点输出目录
+```
+
+> `cron:hot` 使用长图版**直接发布**（不走 `PUBLISH_MODE` 草稿模式）。首次使用请先 `npm run login` 完成百家号扫码登录；发布频率较高时建议先用 `HOT_PUBLISH=false` 观察内容质量。
 
 ## 定时与发布
 
@@ -191,7 +501,7 @@ TTS_VOICE=zh-CN-XiaoxiaoNeural  # 视频配音音色
 单独重新生成封面：
 
 ```bash
-npm run cover
+node scripts/make-cover.js
 ```
 
 ### 整页长图版发布（保留科技感推荐）
@@ -206,7 +516,7 @@ npm run publish:images  # 逐张上传到百家号图床并发布「（长图版
 一条命令完成「生成 + 长图 + 发布」：
 
 ```bash
-npm run daily:images
+npm run generate && npm run images && npm run publish:images
 ```
 
 长图版正文由图片组成，封面仍是 `cover.png`；文字版 `article.html` 仍会保留，方便搜索收录或手动复制。
@@ -216,7 +526,7 @@ npm run daily:images
 ### 视频生成（9:16 + 16:9，带配音）
 
 ```bash
-npm run video
+node scripts/make-video.js
 ```
 
 会为每个板块生成一段 Edge TTS 配音，并用长图合成两条视频：
@@ -260,30 +570,39 @@ TTS_PITCH=+0Hz        # 可选：音调
 TTS_VOLUME=+0%        # 可选：音量
 ```
 
-改完重新执行 `npm run video`。脚本会按「音色 + 参数 + 文案」重新生成配音，不会复用旧音色缓存。
+改完重新执行 `node scripts/make-video.js`。脚本会按「音色 + 参数 + 文案」重新生成配音，不会复用旧音色缓存。
 
 ### 美股行情图片版（每天 07:00）
 
 ```bash
-npm run us:images
+npm run us:build && npm run us:publish
 ```
 
 - 内容：三大指数、七大巨头、QQQ/SPY 资金、指数 KDJ、美国宏观 + 地缘/战争要闻
 - 封面：日期 + 美股行情（4:3）
 - 输出：`output/us-日期/`（`cover.png`、`images/`、`data.json`、`page.html`）
 - 单独生成 / 发布：`npm run us:build` / `npm run us:publish`
-- 定时：`npm run cron:us`，每天 **07:00**（Asia/Shanghai），日志 `output/cron-us-images.log`
+- 定时：`node scripts/cron-us-images.js`，每天 **07:00**（Asia/Shanghai），日志 `output/cron-us-images.log`
 - 同样需要有效登录态和有头浏览器
 
 ### 发布到今日头条（自动填充 + 发布）
 
 ```bash
-npm run toutiao
+# 最近一条热点
+npm run toutiao:hot
+
+# agent 专题：先生成，再只发头条
+npm run hot:agent:toutiao -- --topic=抗量子加密对加密货币的影响
+
+# 美股图片版 / 主早报图片版（直接调用脚本）
+node scripts/publish-toutiao.js
+node scripts/publish-toutiao.js --main
 ```
 
-- 默认发布最近生成的美股图片版；`npm run toutiao -- --main` 发布主早报图片版
-- 自动流程：填标题 → 写引导语 → 上传 4 张长图 → 自动选封面 → 点「预览并发布」→「确认发布」
-- 首次/登录失效会打开头条登录页，扫码后自动继续
+- `toutiao:hot` 发布 `latest-hot.json` 指向的最近热点
+- `hot:agent:toutiao` 先生成 agent 专题（不发百家号），再发今日头条
+- 自动流程：填标题 → 写引导语 → 上传 3–4 张长图 → 自动选封面 → 点「预览并发布」→「确认发布」
+- 首次/登录失效会打开头条登录页，扫码后自动继续；也可先 `npm run toutiao:login`
 - 登录态保存在 `.toutiao-profile/`，已加入 `.gitignore`
 - 头条没有公开投稿 API；若编辑器改版导致自动步骤失败，窗口会保持打开，可手动补充后发布
 - 发布后在「创作 → 文章」查看状态（审核中 / 已发布）
@@ -291,7 +610,7 @@ npm run toutiao
 ### 每天 10:00 / 15:00 自动发布长图版
 
 ```bash
-npm run cron:images
+node scripts/cron-images.js
 ```
 
 常驻运行后，按 `Asia/Shanghai` 每天 **10:00、15:00** 自动执行：
@@ -305,8 +624,8 @@ npm run cron:images
 单独检查定时表达式 / 立即执行一次：
 
 ```bash
-npm run cron:images -- --check
-npm run cron:images -- --now
+node scripts/cron-images.js -- --check
+node scripts/cron-images.js -- --now
 ```
 
 注意：
@@ -321,7 +640,7 @@ npm run cron:images -- --now
 百家号在关闭浏览器后登录态可能很快失效，推荐用一条命令完成扫码和发布：
 
 ```bash
-npm run login:publish
+npm run login && npm run publish
 ```
 
 它会打开有头浏览器，扫码后自动填标题/正文/封面并发布，全程不关闭会话。
@@ -339,7 +658,7 @@ npm run fix:existing -- <article_id>
 百家号新版编辑器会对自动化保存/发布做风控，实测脚本点击「存草稿」「发布」可能静默无响应。此时用半自动流程：
 
 ```bash
-npm run publish:manual
+node scripts/publish-manual.js
 ```
 
 脚本会打开有头浏览器、自动填好标题和正文，你只需要在浏览器里点「存草稿」或「发布」，遇到验证码/滑块手动完成。脚本会轮询作品列表，确认保存成功后自动关闭。
@@ -378,14 +697,15 @@ pm2 save && pm2 startup
 
 ```
 src/
-  collectors/      六大板块数据采集
-  lib/             请求、KDJ、时间工具
-  render/          article（百家号正文）/ page（预览页）/ text（纯文本）
-  publish/         baijiahao 自动投稿、文件导出
+  collectors/      六大板块数据采集 + hotnews（中外热点 RSS / 7×24）
+  analysis/        impact 热点事件对美股/A股的影响推演
+  lib/             请求、KDJ、时间、翻译工具
+  render/          article（百家号正文）/ page（预览页）/ text（纯文本）/ hot-*（热点正文、封面、10 套模板）
+  publish/         baijiahao 自动投稿、图片文章、文件导出
   collect.js       并发采集 + 单板块容错
-  scheduler.js     定时任务
+  scheduler.js     每日早报定时任务
   server.js        Express 控制台与接口
-scripts/           login / generate / publish 单次命令
+scripts/           login / generate / publish / hot-build / hot-publish / cron-hot
 ```
 
 ## 常见问题
@@ -395,5 +715,9 @@ scripts/           login / generate / publish 单次命令
 **生成很慢或某板块暂缺**：数据源偶发限流，`Request` 已带重试；可调大 `.env` 里的 `REQUEST_TIMEOUT` / `REQUEST_RETRIES`（代码默认 15s / 2 次）。
 
 **定时没触发**：确认 `CRON_ENABLED=true`、服务器时区为 `Asia/Shanghai`，且进程一直存活。
+
+**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认每 69 分钟（1.15 小时）一轮；同一事件默认 24 小时内不重复发布，若已发过会自动选下一条未使用的热点。可用 `HOT_INTERVAL_MINUTES`、`HOT_DEDUPE_HOURS` 调整。
+
+**热点速递只想生成不想发**：把 `.env` 的 `HOT_PUBLISH` 设为 `false`，或运行 `npm run hot:build`；`npm run cron:hot -- --now` 可立即跑一轮。
 
 **想改文案/配色**：改 `src/render/article.js` 与 `src/render/helpers.js`；标题在 `renderTitle()`。

@@ -7,18 +7,26 @@ const PUBLISH_URL =
   'https://mp.toutiao.com/profile_v4/graphic/publish?from=toutiao_pc&is_new_connect=0&is_new_user=0';
 const ROOT = path.resolve('.');
 const useMain = process.argv.includes('--main');
+const useHot = process.argv.includes('--hot');
+const noWait = process.argv.includes('--no-wait');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function loadReport() {
-  const latestPath = path.join(ROOT, 'output', useMain ? 'latest.json' : 'latest-us.json');
+  const latestPath = path.join(
+    ROOT,
+    'output',
+    useHot ? 'latest-hot.json' : useMain ? 'latest.json' : 'latest-us.json'
+  );
   let latest;
   try {
     latest = JSON.parse(await fs.readFile(latestPath, 'utf8'));
   } catch {
     throw new Error(
-      useMain
-        ? '还没有主早报数据，请先运行 npm run generate'
-        : '还没有美股数据，请先运行 npm run us:build'
+      useHot
+        ? '还没有热点数据，请先运行 npm run hot:build'
+        : useMain
+          ? '还没有主早报数据，请先运行 npm run generate'
+          : '还没有美股数据，请先运行 npm run us:build'
     );
   }
 
@@ -229,12 +237,25 @@ async function main() {
       await page.keyboard.press('Backspace');
       await sleep(1000);
 
-      const introText = useMain
-        ? '今日全球市场要点，长图速览。'
-        : '隔夜美股与宏观、地缘要闻，长图速览。';
-      await page.keyboard.insertText(introText);
-      await page.keyboard.press('Enter');
-      await page.keyboard.press('Enter');
+      if (useHot) {
+        const lines = [
+          `${report.data.event?.time || ''} · 热点速递`,
+          report.data.introLead || '',
+          '#股票投资# #实时国际消息#',
+        ].filter(Boolean);
+        for (const line of lines) {
+          await page.keyboard.insertText(line);
+          await page.keyboard.press('Enter');
+        }
+        await page.keyboard.press('Enter');
+      } else {
+        const introText = useMain
+          ? '今日全球市场要点，长图速览。'
+          : '隔夜美股与宏观、地缘要闻，长图速览。';
+        await page.keyboard.insertText(introText);
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Enter');
+      }
       await sleep(600);
       console.log('已清空正文并写入引导语');
     }
@@ -368,7 +389,7 @@ async function main() {
     const pageText = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
     const success = /发布成功|审核中|已发布/.test(pageText);
 
-    if (!success) {
+    if (!success && !noWait) {
       console.log('');
       console.log('自动发布可能未完成。请在浏览器中检查内容/封面，确认后点击发布。');
       console.log('窗口将保持打开 10 分钟，发布成功后会自动结束。');
@@ -380,6 +401,8 @@ async function main() {
         const text = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
         if (/发布成功|审核中|已发布/.test(text)) break;
       }
+    } else if (!success) {
+      console.log('未检测到发布成功提示，请查看截图 output/toutiao-publish.png 确认。');
     }
 
     console.log('今日头条发布流程结束');

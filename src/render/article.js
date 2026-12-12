@@ -572,9 +572,7 @@ function footer(data) {
   return (
     `<div style="margin-top:30px;padding-top:14px;border-top:1px dashed #e5e1f2;` +
     `font-size:10.5px;color:#9a96ab;line-height:1.8">` +
-    `数据来源：东方财富、新浪财经、CoinLore、Alternative.me 等公开数据，生成于 ${esc(
-      String(data.generatedAt || '').replace('T', ' ').slice(0, 16)
-    )}。` +
+    `生成于 ${esc(String(data.generatedAt || '').replace('T', ' ').slice(0, 16))}。` +
     '<br>本内容仅供参考，不构成任何投资建议。投资有风险，入市需谨慎。' +
     '</div>'
   );
@@ -884,7 +882,7 @@ function readerFooter(data) {
   return (
     '<hr>' +
     `<p style="color:${READER.sub};font-size:12px;line-height:1.7">` +
-    `数据来源：东方财富、新浪财经、CoinLore、Alternative.me 等公开数据，生成于 ${time}。</p>` +
+    `生成于 ${time}。</p>` +
     `<p style="color:${READER.sub};font-size:12px">本内容仅供参考，不构成任何投资建议。投资有风险，入市需谨慎。</p>`
   );
 }

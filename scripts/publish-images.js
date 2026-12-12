@@ -191,7 +191,7 @@ await frame.evaluate(() => {
   const editor = window.editor || window.parent.UE_V2?.instants?.ueditorInstant0;
   editor.execCommand(
     'insertHtml',
-    '<p>数据来源：东方财富、新浪财经、CoinLore、Alternative.me 等公开数据。仅供交流参考，不构成投资建议。</p>'
+    '<p>仅供交流参考，不构成投资建议。</p>'
   );
 });
 await sleep(1000);

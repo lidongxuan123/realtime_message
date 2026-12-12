@@ -1,0 +1,560 @@
+/**
+ * 事件速写：根据热点类型生成「发生了什么」的说明和事实字段。
+ * 不同类型用不同的字段组合，避免所有事件都套同一张表。
+ */
+
+const TYPE_RULES = [
+  {
+    id: 'company',
+    label: '公司 / 人物',
+    re: /英伟达|博通|苹果|微软|特斯拉|亚马逊|谷歌|\bmeta\b|黄仁勋|jensen huang|\bnvidia\b|\bbroadcom\b|财报|\bearnings\b|股价|市值|\bceo\b|董事长|营收|利润/i,
+  },
+  {
+    id: 'geopolitics',
+    label: '地缘局势',
+    re: /战争|冲突|袭击|导弹|空袭|封锁|制裁|伊朗|以色列|俄乌|俄罗斯|乌克兰|中东|停火|北约|胡塞|霍尔木兹|红海|\bwar\b|\bconflict\b|sanction/i,
+  },
+  {
+    id: 'policy',
+    label: '政策 / 监管',
+    re: /证监会|国务院|政治局|财政部|发改委|降准|\blpr\b|专项债|稳增长|刺激政策|资本市场|监管|平准基金|汇金/i,
+  },
+  {
+    id: 'macro',
+    label: '宏观数据',
+    re: /\bcpi\b|\bppi\b|\bgdp\b|非农|美联储|联储|\bfed\b|通胀|利率|降息|加息|央行|\bpmi\b|社融|\bm2\b|经济数据|国债|收益率|就业|inflation|payrolls/i,
+  },
+  {
+    id: 'quantum',
+    label: '量子科技',
+    re: /量子|抗量子|后量子|quantum|post-quantum/i,
+  },
+  {
+    id: 'crypto',
+    label: '加密资产',
+    re: /加密货币|数字货币|虚拟货币|比特币|以太坊|稳定币|区块链|\bbitcoin\b|\bethereum\b|\bcrypto\b|blockchain|quantum|量子/i,
+  },
+  {
+    id: 'commodity',
+    label: '大宗商品',
+    re: /原油|石油|黄金|金价|白银|铜|铝|锂|铁矿石|天然气|\bopec\b|欧佩克|期货|\bcrude\b|\bgold\b|futures/i,
+  },
+  {
+    id: 'market',
+    label: '市场行情',
+    re: /纳指|标普|道指|a股|沪指|上证|深证|创业板|指数|美股|港股|nasdaq|s&p|\bdow\b|stock market/i,
+  },
+];
+
+const ACTOR_RULES = [
+  ['英伟达', /英伟达|\bnvidia\b/i],
+  ['黄仁勋', /黄仁勋|jensen huang/i],
+  ['博通', /博通|\bbroadcom\b/i],
+  ['苹果', /苹果|\bapple\b/i],
+  ['微软', /微软|\bmicrosoft\b/i],
+  ['特斯拉', /特斯拉|\btesla\b/i],
+  ['亚马逊', /亚马逊|\bamazon\b/i],
+  ['谷歌', /谷歌|\bgoogle\b|\balphabet\b/i],
+  ['Meta', /\bmeta\b/i],
+  ['美联储', /美联储|\bfed\b|\bfomc\b|鲍威尔|powell/i],
+  ['欧洲央行', /欧洲央行|\becb\b|拉加德|lagarde/i],
+  ['中国央行', /中国央行|人民银行|央行|\bpboc\b/i],
+  ['证监会', /证监会/i],
+  ['国务院', /国务院/i],
+  ['美国', /美国|特朗普|\btrump\b|白宫|white house/i],
+  ['伊朗', /伊朗|\biran\b/i],
+  ['以色列', /以色列|\bisrael\b/i],
+  ['俄罗斯', /俄罗斯|\brussia\b/i],
+  ['乌克兰', /乌克兰|\bukraine\b/i],
+  ['OPEC', /\bopec\b|欧佩克/i],
+  ['比特币', /比特币|\bbitcoin\b|\bbtc\b/i],
+  ['以太坊', /以太坊|\bethereum\b|\beth\b/i],
+  ['加密货币', /加密货币|数字货币|\bcrypto\b/i],
+  ['量子计算', /量子|quantum/i],
+  ['原油', /原油|布伦特|\bwti\b|\bcrude\b/i],
+  ['黄金', /黄金|金价|\bgold\b|bullion/i],
+  ['美股', /美股|纳斯达克|标普|道指|\bnasdaq\b|\bs&p\b|\bdow\b/i],
+  ['A股', /a股|沪指|上证|深证|创业板|沪深/i],
+];
+
+const NUMBER_RE =
+  /[+\-]?\d[\d,]*(?:\.\d+)?\s*(?:%|％|万亿美元|亿美元|万美元|万亿|亿|万|美元|元|桶|盎司|点|个基点|bp|个百分点)/gi;
+
+const REACTION_RE =
+  /(股价|市值|指数|纳指|标普|道指|美股|A股|沪指|油价|金价|原油|黄金|美元|人民币|期货)[^，。；,.;]{0,8}(飙升|大涨|暴涨|暴跌|下跌|上涨|跳水|重挫|反弹|回落|蒸发|创新高|创新低|涨停|跌停|走低|走高)(?:(?:近|超|约)?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|％|万亿美元|亿美元|万美元|万亿|亿|美元|元|点|个基点|bp))?/g;
+
+function classifyType(text, title = '') {
+  // 标题里有明确的宏观指标/政策信号时，优先按宏观数据归类，
+  // 避免摘要里出现“利润/营收”等词把宏观报告误判成公司事件。
+  if (/CPI|PPI|GDP|非农|通胀|利率|美联储|联储|PMI|社融|M2|经济数据/i.test(title)) {
+    return TYPE_RULES.find((rule) => rule.id === 'macro') || TYPE_RULES[0];
+  }
+  for (const rule of TYPE_RULES) {
+    if (rule.re.test(text)) return rule;
+  }
+  return { id: 'other', label: '市场事件' };
+}
+
+function extractActors(text) {
+  const out = [];
+  for (const [name, re] of ACTOR_RULES) {
+    if (re.test(text) && !out.includes(name)) out.push(name);
+  }
+  return out.slice(0, 3);
+}
+
+function extractNumbers(text) {
+  return [...new Set((String(text).match(NUMBER_RE) || []).map((s) => s.trim()))].slice(0, 4);
+}
+
+function extractReaction(text) {
+  const matches = [...String(text).matchAll(REACTION_RE)].map((m) => m[0].trim());
+  if (!matches.length) return '';
+  const score = (value) => (/\d/.test(value) ? 3 : 0) + Math.min(12, value.length);
+  matches.sort((a, b) => score(b) - score(a));
+  return matches[0];
+}
+
+function cleanSummary(event) {
+  const raw = event.summaryZh || (/[一-鿿]/.test(event.summary || '') ? event.summary : '');
+  let text = String(raw || '')
+    .replace(/^【[^】]{4,90}】\s*/, '')
+    .trim();
+  if (text.length > 200) {
+    const cut = text.slice(0, 240);
+    const last = Math.max(
+      cut.lastIndexOf('。'),
+      cut.lastIndexOf('！'),
+      cut.lastIndexOf('？'),
+      cut.lastIndexOf('. '),
+      cut.lastIndexOf('! '),
+      cut.lastIndexOf('? ')
+    );
+    if (last > 80) text = cut.slice(0, last + 1);
+  }
+  return text;
+}
+
+const COMPANY_ACTORS = new Set(['英伟达', '黄仁勋', '博通', '苹果', '微软', '特斯拉', '亚马逊', '谷歌', 'Meta']);
+const CRYPTO_ACTORS = new Set(['比特币', '以太坊', '加密货币', '量子计算']);
+const INSTITUTIONS = new Set(['美联储', '欧洲央行', '中国央行', '证监会', '国务院', 'OPEC']);
+const COUNTRIES = new Set(['美国', '伊朗', '以色列', '俄罗斯', '乌克兰']);
+const COMMODITIES = new Set(['原油', '黄金']);
+const MARKETS = new Set(['美股', 'A股']);
+
+function actorsForType(type, actors) {
+  if (!actors.length) return actors;
+  if (type.id === 'company') {
+    const companies = actors.filter((a) => COMPANY_ACTORS.has(a));
+    return companies.length ? companies : actors.filter((a) => !MARKETS.has(a) && !COMMODITIES.has(a));
+  }
+  if (type.id === 'geopolitics') {
+    const parties = actors.filter((a) => COUNTRIES.has(a) || INSTITUTIONS.has(a));
+    if (parties.length) return parties;
+  }
+  if (type.id === 'macro' || type.id === 'policy') {
+    const institutions = actors.filter((a) => INSTITUTIONS.has(a) || COUNTRIES.has(a));
+    if (institutions.length) return institutions;
+  }
+  if (type.id === 'quantum') {
+    const list = actors.filter((a) => a === '量子计算');
+    if (list.length) return list;
+  }
+  if (type.id === 'crypto') {
+    const list = actors.filter((a) => CRYPTO_ACTORS.has(a));
+    if (list.length) return list;
+  }
+  if (type.id === 'commodity') {
+    const commodities = actors.filter((a) => COMMODITIES.has(a) || a === 'OPEC');
+    if (commodities.length) return commodities;
+  }
+  if (type.id === 'market') {
+    const markets = actors.filter((a) => MARKETS.has(a));
+    if (markets.length) return markets;
+  }
+  return actors;
+}
+
+function firstSentence(text) {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  const sentence = value.split(/[。！？!?]/)[0];
+  return sentence ? `${sentence}。` : '';
+}
+
+function typeContext(type, actors, numbers, themes) {
+  const actor = actors.length ? actors.join('、') : '相关各方';
+  const theme = themes.length ? themes.join('、') : type.label;
+  switch (type.id) {
+    case 'company':
+      return `事件主体为${actor}，涉及${theme}。`;
+    case 'macro':
+      return `这是一条${theme}相关的宏观消息。`;
+    case 'geopolitics':
+      return `事件涉及${actor}。`;
+    case 'policy':
+      return `政策发布方为${actor}，涉及${theme}。`;
+    case 'commodity':
+      return `涉及${actor}，价格变化为${numbers.join('、') || '—'}。`;
+    case 'market':
+      return '这是一条市场行情消息。';
+    default:
+      return `事件涉及${actor}。`;
+  }
+}
+
+function normalizeForCompare(text) {
+  return String(text || '')
+    .replace(/[「」“”"'‘’：:，,。；;、\s]/g, '')
+    .trim();
+}
+
+function endSentence(text) {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  return /[。！？!?]$/.test(value) ? value : `${value}。`;
+}
+
+function composeWhat(event, type, summary, actors, numbers, themes) {
+  const title = String(event.titleZh || event.title || '').trim();
+  let detail = summary;
+
+  if (detail.startsWith(title)) detail = detail.slice(title.length).trim();
+
+  // 摘要如果明显是栏目介绍/订阅说明，或者完全没提到事件主体和市场，则不使用
+  const actorInSummary = actors.some(
+    (a) => detail.includes(a) || (a === 'Meta' && /\bmeta\b/i.test(detail))
+  );
+  const MARKET_TERMS = /标普|纳斯达克|道指|指数|半导体|原油|黄金|美元|美债|板块|市场|股价|市值/;
+  const NOISE_RE = /投资俱乐部|订阅|newsletter|subscribe|每个工作日都会发布/;
+  if (detail && actors.length && !actorInSummary && !MARKET_TERMS.test(detail)) detail = '';
+  if (detail && NOISE_RE.test(detail)) detail = '';
+
+  const titleKey = normalizeForCompare(title).slice(0, 12);
+  const detailKey = normalizeForCompare(detail).slice(0, 12);
+  const similar =
+    titleKey &&
+    detailKey &&
+    (titleKey.slice(0, 7) === detailKey.slice(0, 7) ||
+      titleKey.startsWith(detailKey.slice(0, 5)) ||
+      detailKey.startsWith(titleKey.slice(0, 5)));
+
+  const parts = [];
+  if (similar && detail) {
+    // 摘要本身已经复述了标题，不再重复标题
+    const head = event.time ? `${event.time}，` : '';
+    parts.push(`${head}${endSentence(detail)}`);
+  } else {
+    parts.push(event.time ? `${event.time}，${endSentence(title)}` : endSentence(title));
+    if (detail) parts.push(endSentence(detail));
+  }
+
+  if (!detail || detail.length < 40) {
+    const context = typeContext(type, actors, numbers, themes);
+    if (context && !parts.join('').includes(context)) parts.push(context);
+  }
+  return parts.join('');
+}
+
+function buildFacts(type, event, actors, numbers, reaction, impact, themes, summary) {
+  const facts = [{ label: '发生时间', value: event.time || '—' }];
+  const actorText = actors.length ? actors.join('、') : '—';
+  const numberText = numbers.length ? numbers.join('、') : '—';
+  const reactionText = reaction || '—';
+  const upSectors = [...(impact.us?.up || []), ...(impact.cn?.up || [])];
+
+  switch (type.id) {
+    case 'company':
+      facts.push({ label: '事件主体', value: actorText });
+      facts.push({ label: '关键数字', value: numberText });
+      facts.push({ label: '市场反应', value: reactionText });
+      break;
+    case 'macro':
+      facts.push({ label: '宏观主题', value: themes.join('、') || actorText });
+      facts.push({ label: '关键数字', value: numberText });
+      facts.push({ label: '市场反应', value: reactionText });
+      break;
+    case 'geopolitics':
+      facts.push({ label: '涉及方', value: actorText });
+      facts.push({ label: '关键动作', value: event.titleZh || event.title || '—' });
+      facts.push({ label: '市场反应', value: reactionText });
+      break;
+    case 'policy':
+      facts.push({ label: '发布方', value: actorText });
+      facts.push({ label: '政策要点', value: firstSentence(summary) || '—' });
+      facts.push({ label: '受益方向', value: upSectors.slice(0, 5).join('、') || '—' });
+      break;
+    case 'quantum':
+      facts.push({ label: '涉及领域', value: actorText !== '—' ? actorText : '量子科技' });
+      facts.push({ label: '关键进展', value: firstSentence(summary) || reactionText });
+      facts.push({ label: '驱动因素', value: themes.join('、') || '—' });
+      break;
+    case 'crypto':
+      facts.push({ label: '涉及品种', value: actorText !== '—' ? actorText : themes.join('、') || '—' });
+      facts.push({
+        label: '价格变化',
+        value: numberText !== '—' ? numberText : reactionText,
+      });
+      facts.push({ label: '驱动因素', value: themes.join('、') || '—' });
+      break;
+    case 'commodity':
+      facts.push({ label: '涉及品种', value: actorText !== '—' ? actorText : themes.join('、') || '—' });
+      facts.push({
+        label: '价格变化',
+        value:
+          reaction && /\d/.test(reaction)
+            ? reaction
+            : [numberText !== '—' ? numberText : '', reaction].filter(Boolean).join('，') || '—',
+      });
+      facts.push({ label: '驱动因素', value: themes.join('、') || '—' });
+      break;
+    case 'market':
+      facts.push({ label: '市场 / 指数', value: actorText !== '—' ? actorText : themes.join('、') || '—' });
+      facts.push({
+        label: '关键变化',
+        value:
+          reaction && /\d/.test(reaction)
+            ? reaction
+            : [numberText !== '—' ? numberText : '', reaction].filter(Boolean).join('，') || '—',
+      });
+      facts.push({ label: '资金 / 板块', value: upSectors.slice(0, 5).join('、') || '—' });
+      break;
+    default:
+      facts.push({ label: '事件主体', value: actorText });
+      facts.push({ label: '关键信息', value: firstSentence(summary) || '—' });
+      facts.push({ label: '市场反应', value: reactionText });
+  }
+
+  return facts;
+}
+
+const CAUSE_PATTERNS = [
+  /由于([^。；，]{4,40})/g,
+  /因为([^。；，]{4,40})/g,
+  /受([^。；，]{4,30})影响/g,
+  /在([^。；，]{4,30})的(?:背景|影响|带动|情况)下/g,
+  /原因是([^。；，]{4,40})/g,
+  /\b(?:as|because|due to|after|amid|following)\s+([^.,;]{8,80})/gi,
+];
+
+const THEME_CAUSES = {
+  'oil-price-down': ['供应预期改善或需求走弱', '地缘风险溢价回落'],
+  'oil-price-up': ['供应扰动或地缘风险上升', '需求预期改善'],
+  'oil-tight': ['OPEC+ 减产或供应中断', '库存下降与地缘风险'],
+  'oil-glut': ['OPEC+ 增产或库存上升', '需求预期走弱'],
+  'war-escalation': ['地缘冲突升级', '市场避险情绪升温'],
+  'war-deescalation': ['停火或谈判预期升温', '风险溢价回落'],
+  'core-inflation': ['能源价格回落但核心通胀仍有黏性', '美联储转向预期推迟'],
+  'inflation-hot': ['通胀数据超预期', '能源或服务价格推升'],
+  'inflation-pass-through': ['经济过热放大能源价格传导', '核心通胀黏性使美联储更难转向'],
+  'inflation-cool': ['通胀数据低于预期', '能源价格回落'],
+  'fed-ease': ['降息预期升温', '利率下行预期'],
+  'fed-tight': ['鹰派表态或加息预期', '通胀压力仍高'],
+  'us-tech-miss': ['财报或指引不及预期', '高估值下利率与风险偏好变化'],
+  'us-tech-beat': ['财报或指引超预期', 'AI / 科技景气度提升'],
+  'us-tech-rally': ['科技股风险偏好回升', '板块资金从防御回流成长'],
+  'cn-policy-ease': ['政策宽松或稳增长预期', '流动性改善'],
+  'cn-policy-tight': ['监管收紧或风险处置', '风险偏好下降'],
+  tariff: ['关税或贸易摩擦升级', '供应链与成本担忧'],
+  'crypto-rally': ['资金回流风险资产', '监管或ETF资金面改善'],
+  'crypto-selloff': ['风险偏好下降', '监管收紧或资金流出'],
+  'quantum-crypto': ['量子计算对传统加密的潜在威胁', '后量子密码与安全需求上升'],
+  'gold-rally': ['避险需求或实际利率下行', '美元走弱'],
+  'gold-selloff': ['实际利率上行或避险降温', '美元走强'],
+  'commodity-rally': ['供需偏紧或需求预期改善', '库存下降'],
+  'commodity-slump': ['需求走弱或供应增加', '库存上升'],
+  'dollar-strong': ['美联储偏鹰或避险资金回流', '利差走阔'],
+  'dollar-weak': ['降息预期或风险偏好回升', '美元走弱'],
+  'yield-up': ['美债供给或通胀预期上升', '降息预期降温'],
+  'bank-stress': ['银行流动性或信用风险', '风险偏好下降'],
+};
+
+function extractCausalPhrases(text) {
+  const out = [];
+  const value = String(text || '');
+  for (const re of CAUSE_PATTERNS) {
+    re.lastIndex = 0;
+    for (const match of value.matchAll(re)) {
+      const phrase = String(match[1] || '')
+        .trim()
+        .replace(/[，。；,.;]$/, '');
+      if (phrase.length >= 4 && !out.includes(phrase)) out.push(phrase);
+    }
+  }
+  return out;
+}
+
+/** 梳理事件原因：优先取标题/摘要里的因果句，再用主题映射补充推断 */
+export function buildEventCauses(event = {}, impact = {}) {
+  const text = `${event.titleZh || event.title || ''} ${event.summaryZh || event.summary || ''}`;
+  const factual = extractCausalPhrases(text).slice(0, 2);
+  const inferred = [];
+  for (const theme of impact.themes || []) {
+    for (const cause of THEME_CAUSES[theme.id] || []) {
+      if (!inferred.includes(cause)) inferred.push(cause);
+    }
+    if (inferred.length >= 2) break;
+  }
+
+  const reasons = factual.map((text) => ({ text, inferred: false }));
+  for (const cause of inferred) {
+    if (reasons.length >= 3) break;
+    const overlaps = reasons.some(
+      (r) => r.text === cause || r.text.includes(cause) || cause.includes(r.text)
+    );
+    if (!overlaps) reasons.push({ text: cause, inferred: true });
+  }
+  if (!reasons.length) {
+    reasons.push({ text: '事件直接触发，叠加市场情绪与板块资金轮动。', inferred: true });
+  }
+  return reasons.slice(0, 3);
+}
+
+const TYPE_BACKGROUNDS = {
+  company: [
+    (actors) => `从市场表现看，${actors[0] || '相关公司'}的股价变化是本次事件最直接的反应。`,
+    () => '在消息面尚未完全明朗前，股价波动可能更多受情绪、资金和板块联动影响。',
+    () => '后续需要关注公司官方表态、成交量与产业链公司的跟随情况。',
+    () => '公司基本面、估值和行业景气度仍是判断股价持续性的关键。',
+  ],
+  macro: [
+    (actors, numbers, themes) =>
+      `从报告/数据内容看，核心变量是${themes.join('、') || '通胀与利率路径'}。`,
+    () => '市场会据此重新评估降息时点、美元和美债收益率的走向。',
+    () => '后续需要结合更多数据验证这一变化是否持续。',
+    () => '这一变化对美联储政策路径的影响，仍需结合后续通胀和就业数据观察。',
+  ],
+  geopolitics: [
+    (actors) => `从事件本身看，涉及方包括${actors.join('、') || '相关各方'}。`,
+    () => '市场主要关注事件对能源供应、避险情绪和风险资产的影响。',
+    () => '后续需要跟踪各方表态和局势是否进一步升级。',
+    () => '能源、航运和避险资产的价格变化，是观察事件外溢影响的重要窗口。',
+  ],
+  policy: [
+    (actors) => `从政策内容看，发布方为${actors.join('、') || '相关部门'}。`,
+    () => '市场关注政策力度、覆盖范围和落地节奏。',
+    () => '后续需要观察配套细则和资金是否到位。',
+    () => '受益方向能否兑现，取决于政策执行力度和市场风险偏好。',
+  ],
+  quantum: [
+    () => '从技术进展看，量子计算与后量子密码是本次事件的核心领域。',
+    () => '市场关注技术突破、标准化进展和商业化落地节奏。',
+    () => '后续需要跟踪政策、订单和产业链验证情况。',
+    () => '量子科技仍偏主题投资，消息面情绪容易放大相关标的波动。',
+  ],
+  crypto: [
+    (actors) => `从价格与资金面看，${actors.join('、') || '加密资产'}是本次事件的核心品种。`,
+    () => '市场关注监管政策、ETF资金流和链上数据的变化。',
+    () => '后续需要跟踪成交量、稳定币流动性和风险偏好。',
+    () => '加密资产波动较大，消息面情绪容易放大价格变化。',
+  ],
+  commodity: [
+    (actors, numbers) =>
+      `从价格数据看，涉及品种为${actors.join('、') || '相关商品'}，关键数字包括${
+        numbers.join('、') || '—'
+      }。`,
+    () => '市场关注供需变化、库存和风险溢价。',
+    () => '后续需要跟踪库存、产量和政策变化。',
+    () => '库存、产量和需求端的变化，决定价格波动的持续性。',
+  ],
+  market: [
+    () => '从盘面看，市场关注指数变化、资金流向和板块轮动。',
+    () => '后续需要观察成交量能否配合。',
+    () => '资金面和成交量能否配合，决定行情能否延续。',
+  ],
+  other: [
+    () => '从已披露的信息看，事件仍在发酵，具体影响取决于后续官方表态和数据验证。',
+    () => '后续需要关注事件进展、市场情绪和板块资金的变化。',
+  ],
+};
+
+function trimToMax(text, max) {
+  const value = String(text || '');
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max);
+  const last = Math.max(
+    cut.lastIndexOf('。'),
+    cut.lastIndexOf('！'),
+    cut.lastIndexOf('？'),
+    cut.lastIndexOf('. '),
+    cut.lastIndexOf('! '),
+    cut.lastIndexOf('? ')
+  );
+  return last > 120 ? cut.slice(0, last + 1) : cut;
+}
+
+/** format-1 使用更完整的「发生了什么」描述，目标 180–280 字 */
+export function buildLongWhat(event = {}, impact = {}, brief = null) {
+  const base = brief || buildEventBrief(event, impact);
+  const parts = [base.what];
+  const text = () => parts.join('');
+  const add = (sentence) => {
+    const value = String(sentence || '').trim();
+    if (!value) return;
+    if (text().includes(value.replace(/[。！？!?]$/, ''))) return;
+    if (text().length >= 180) return;
+    parts.push(/[。！？!?]$/.test(value) ? value : `${value}。`);
+  };
+
+  const fact = Object.fromEntries((base.facts || []).map((f) => [f.label, f.value]));
+  const actorText = fact['事件主体'] || fact['涉及方'] || fact['涉及品种'] || fact['发布方'];
+  if (actorText && actorText !== '—' && !text().includes(actorText)) {
+    add(`事件主体为${actorText}`);
+  }
+
+  const numberText = fact['关键数字'] || fact['价格变化'];
+  if (numberText && numberText !== '—') {
+    const items = numberText.split(/[、，]/).map((s) => s.trim()).filter(Boolean);
+    if (!items.length || !items.every((n) => text().includes(n))) {
+      add(`关键数字包括${numberText}`);
+    }
+  }
+
+  const reaction = fact['市场反应'];
+  if (reaction && reaction !== '—' && !text().includes(reaction)) {
+    add(`市场反应表现为${reaction}`);
+  }
+
+  const backgrounds = TYPE_BACKGROUNDS[base.type] || TYPE_BACKGROUNDS.other;
+  const themes = (impact.themes || []).map((t) => t.label);
+  for (const factory of backgrounds) {
+    if (text().length >= 180) break;
+    add(factory(base.actors || [], base.numbers || [], themes));
+  }
+
+  if (text().length < 180 && !text().includes('后续需要')) {
+    add('从已披露的信息看，事件仍在发酵，具体影响取决于后续官方表态和数据验证');
+  }
+  if (text().length < 180) {
+    add('目前公开信息仍在更新，市场对细节的消化需要时间');
+  }
+  if (text().length < 180) {
+    add('事件的具体影响还会受到市场环境和资金面的影响');
+  }
+
+  return trimToMax(text(), 280);
+}
+
+/**
+ * @param {object} event 热点事件
+ * @param {object} impact 影响分析结果
+ */
+export function buildEventBrief(event = {}, impact = {}) {
+  const text = `${event.title || ''} ${event.titleZh || ''} ${event.summary || ''} ${event.summaryZh || ''}`;
+  const type = classifyType(text, event.titleZh || event.title || '');
+  const summary = cleanSummary(event);
+  const themes = (impact.themes || []).map((t) => t.label);
+  const actors = actorsForType(type, extractActors(text));
+  const numbers = extractNumbers(`${event.titleZh || event.title || ''} ${summary}`);
+  const reaction = extractReaction(`${event.titleZh || event.title || ''} ${summary}`);
+
+  return {
+    type: type.id,
+    typeLabel: type.label,
+    what: composeWhat(event, type, summary, actors, numbers, themes),
+    facts: buildFacts(type, event, actors, numbers, reaction, impact, themes, summary),
+    actors,
+    numbers,
+    reaction,
+  };
+}

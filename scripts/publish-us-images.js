@@ -25,7 +25,7 @@ const introHtml =
 
 const footerHtml =
   '<p style="color:#999;font-size:12px">' +
-  '数据来源：新浪财经、东方财富等公开数据。仅供交流参考，不构成投资建议。</p>';
+  '仅供交流参考，不构成投资建议。</p>';
 
 const result = await publishImageArticle({
   title,

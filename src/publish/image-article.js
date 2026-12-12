@@ -2,10 +2,47 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { config } from '../config.js';
-import { setCover } from './baijiahao.js';
+import { setCover, waitForSavedDraft } from './baijiahao.js';
 
 const EDITOR_URL = 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function modalVisible(page) {
+  return page
+    .evaluate(() =>
+      [...document.querySelectorAll('.cheetah-modal-wrap')].some((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      })
+    )
+    .catch(() => false);
+}
+
+async function closeVisibleModals(page) {
+  for (let i = 0; i < 3; i++) {
+    if (!(await modalVisible(page))) return;
+    const cancel = page
+      .locator('.cheetah-modal-wrap button')
+      .filter({ hasText: /取消|关闭|Close/ })
+      .last();
+    if (await cancel.count()) {
+      await cancel.click({ timeout: 3000 }).catch(() => {});
+    } else {
+      await page.keyboard.press('Escape').catch(() => {});
+    }
+    await sleep(600);
+  }
+}
+
+async function findImageInput(page, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const input = page.locator('input[type="file"][accept="image/*"]').last();
+    if (await input.count()) return input;
+    await sleep(300);
+  }
+  return null;
+}
 
 /**
  * 通用图片文章发布：标题 + 若干张图片 + 封面，直接发布到百家号。
@@ -17,6 +54,8 @@ export async function publishImageArticle({
   introHtml = '',
   footerHtml = '',
   prefix = 'image',
+  mode = 'publish', // publish | draft
+  articleId = null, // 传入则编辑并更新已有文章
 }) {
   if (!images?.length) throw new Error('没有可上传的图片');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -32,9 +71,10 @@ export async function publishImageArticle({
   const page = context.pages()[0] || (await context.newPage());
 
   try {
-    await page.goto(EDITOR_URL, { waitUntil: 'commit', timeout: 90000 }).catch(async () => {
+    const targetUrl = articleId ? `${EDITOR_URL}&article_id=${articleId}` : EDITOR_URL;
+    await page.goto(targetUrl, { waitUntil: 'commit', timeout: 90000 }).catch(async () => {
       await sleep(2000);
-      await page.goto(EDITOR_URL, { waitUntil: 'commit', timeout: 90000 });
+      await page.goto(targetUrl, { waitUntil: 'commit', timeout: 90000 });
     });
 
     console.log('');
@@ -96,11 +136,23 @@ export async function publishImageArticle({
       await page.keyboard.press('Control+End');
       await sleep(300);
 
+      await closeVisibleModals(page);
       await page.locator('.edui-for-insertimage').first().click();
-      await sleep(1000);
+      await sleep(800);
 
-      const fileInput = page.locator('input[type="file"][accept="image/*"]').last();
-      if (!(await fileInput.count())) throw new Error('未找到图片上传输入框');
+      let fileInput = await findImageInput(page, 5000);
+      if (!fileInput) {
+        // 第一次点击可能被残留弹窗吃掉，再点一次
+        await closeVisibleModals(page);
+        await page.locator('.edui-for-insertimage').first().click().catch(() => {});
+        fileInput = await findImageInput(page, 5000);
+      }
+      if (!fileInput) {
+        await page
+          .screenshot({ path: `output/${prefix}-${stamp}-upload-input-missing.png` })
+          .catch(() => {});
+        throw new Error('未找到图片上传输入框');
+      }
       await fileInput.setInputFiles(file);
 
       let uploaded = false;
@@ -126,18 +178,11 @@ export async function publishImageArticle({
       }
       await sleep(2500);
 
-      for (let i = 0; i < 12; i++) {
-        const open = await page
-          .evaluate(() =>
-            [...document.querySelectorAll('.cheetah-modal-wrap')].some((el) => {
-              const r = el.getBoundingClientRect();
-              return r.width > 0 && r.height > 0;
-            })
-          )
-          .catch(() => false);
-        if (!open) break;
+      for (let i = 0; i < 20; i++) {
+        if (!(await modalVisible(page))) break;
         await sleep(500);
       }
+      await closeVisibleModals(page);
 
       const count = await imgCount();
       console.log(
@@ -164,6 +209,43 @@ export async function publishImageArticle({
       console.log('封面设置：', coverOk ? '成功' : '未完成');
     }
 
+    // 存草稿：只保存到百家号草稿箱，不公开发布
+    if (mode === 'draft') {
+      let draftBtn = page.getByRole('button', { name: /存草稿/ }).first();
+      if (!(await draftBtn.count())) {
+        draftBtn = page.locator('button', { hasText: /存草稿/ }).last();
+      }
+      if (!(await draftBtn.count())) throw new Error('未找到“存草稿”按钮');
+
+      await draftBtn.click({ timeout: 15000 }).catch((err) => {
+        console.error('存草稿按钮点击失败：', err.message);
+      });
+      await sleep(2500);
+
+      const confirm = page
+        .locator('.cheetah-modal-wrap button')
+        .filter({ hasText: /确定|保存/ })
+        .last();
+      if (await confirm.count()) {
+        await confirm.click({ timeout: 8000 }).catch(() => {});
+      }
+      await sleep(1500);
+
+      const saved = await waitForSavedDraft(page, title, 30000);
+      await page.screenshot({ path: `output/${prefix}-${stamp}-draft.png` }).catch(() => {});
+
+      return {
+        ok: saved,
+        mode,
+        action: saved ? 'draft' : 'draft-not-saved',
+        title,
+        insertedImages: inserted,
+        cover: coverOk,
+        article: null,
+        screenshot: `output/${prefix}-${stamp}-draft.png`,
+      };
+    }
+
     let publishBtn = page.locator('button[data-testid="publish-btn"]').first();
     if (!(await publishBtn.count())) {
       publishBtn = page.getByRole('button', { name: /发布|更新/ }).last();
@@ -177,7 +259,7 @@ export async function publishImageArticle({
 
     const confirmPublish = page
       .locator('.cheetah-modal-wrap button')
-      .filter({ hasText: /发布|确定|确认/ })
+      .filter({ hasText: /发布|更新|确定|确认/ })
       .last();
     if (await confirmPublish.count()) {
       await confirmPublish.click({ timeout: 8000 }).catch(() => {});
