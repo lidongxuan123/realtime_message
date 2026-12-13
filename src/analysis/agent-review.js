@@ -1,10 +1,16 @@
-import { buildEventBrief, buildLongWhat } from './event-brief.js';
+import {
+  buildEventBackground,
+  buildEventBrief,
+  buildEventCauses,
+  buildLongWhat,
+  similarText,
+} from './event-brief.js';
 
 /**
  * Agent 内容审查：
  * 1. 校验生成内容是否覆盖关键词、是否有足够的事件描述和影响分析；
- * 2. 内容正确时，补充关键数字、主体、影响主线和后续关注；
- * 3. 审查结果会写入 data.agentReview，渲染时插入「补充要点」。
+ * 2. 内容正确时，补充背景、前提原因、关键数字、主体、影响主线和后续关注；
+ * 3. 审查结果会写入 data.agentReview，渲染时插入「背景与原因」和「补充要点」。
  */
 
 const SIDE_ALIASES = {
@@ -62,7 +68,7 @@ function buildSupplements(data, brief, what, keyword) {
   return [...new Set(supplements)].slice(0, 4);
 }
 
-export function reviewContent(data, keyword = '', format = 'full') {
+export function reviewContent(data, keyword = '', format = 'full', articleText = '') {
   const event = data.event || {};
   const impact = data.impact || {};
   const text = `${event.title || ''} ${event.titleZh || ''} ${event.summary || ''} ${
@@ -92,11 +98,17 @@ export function reviewContent(data, keyword = '', format = 'full') {
     if (!hasImpact) issues.push('缺少影响分析');
   }
 
+  const background = buildEventBackground(event, impact, what, brief, articleText);
+  const causes = buildEventCauses(event, impact, what, articleText).filter(
+    (cause) => !background.some((sentence) => similarText(sentence, cause.text))
+  );
+
   return {
     ok: issues.length === 0,
     issues,
     missing,
     whatLength: what?.length || 0,
+    context: { background, causes },
     supplements: buildSupplements(data, brief, what, keyword),
   };
 }

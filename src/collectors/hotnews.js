@@ -26,6 +26,14 @@ const TOPIC_DEFS = [
     coreRe: /原油|石油|油价|\bcrude\b|\boil\b|opec|brent|wti/i,
   },
   {
+    key: 'energy',
+    label: '能源',
+    emoji: '🔋',
+    priority: 5,
+    re: /新能源|光伏|风电|储能|氢能|锂电|充电桩|核电|电网|可再生能源|清洁能源|碳中和|碳达峰|绿电|燃料电池|海上风电/gi,
+    coreRe: /新能源|光伏|风电|储能|氢能|能源转型|碳中和/i,
+  },
+  {
     key: 'gold',
     label: '黄金',
     emoji: '🥇',
@@ -83,6 +91,110 @@ const TOPIC_DEFS = [
   },
 ];
 
+/**
+ * 热点词汇扩充：按主题补充财经/地缘/产业词。
+ * 过于宽泛、容易误判的词（如「硬件」「软件」「算法」「政策」「交易量」）不直接加入，
+ * 改用「量子硬件」「量子算法」这类限定词，避免把无关新闻归到错误板块。
+ */
+const EXTRA_TERMS = {
+  war: [
+    '中东局势', '巴以冲突', '伊朗核问题', '红海航运危机', '红海危机', '红海航线',
+    '俄乌冲突', '能源博弈', '欧洲安全格局', '反制裁', '制裁与反制裁', '台海局势',
+    '南海局势', '区域安全', '大国博弈', '中美关系', '科技脱钩', '贸易摩擦',
+    '军工产业链', '国防预算', '军贸出口', '军民融合', '难民危机', '移民危机',
+    '胡塞武装', '霍尔木兹海峡', '加沙地带', '约旦河西岸', '停火协议', '和平谈判',
+    '核谈判', '核协议', '军事援助', '军事演习', '北约东扩', '地缘政治', '地缘风险',
+    '能源地缘政治', '导弹袭击', '无人机袭击', '半导体供应链',
+  ],
+  oil: [
+    '原油定价', 'OPEC+', '页岩油', '战略石油储备', '战略储备', '天然气', 'LNG',
+    'LNG贸易', '管道博弈', '石化产业链', '炼化', '化工品', '成品油', '成品油价格',
+    '汽油价格', '柴油价格', '炼油厂', '油轮', '输油管道', '减产', '增产',
+  ],
+  energy: [
+    '新能源', '新能源替代', '欧洲能源转型', '能源转型', '能源安全', '能源独立',
+    '光伏组件', '硅料', '逆变器', '光热', '海上风电', '固态电池', '氢燃料',
+    '燃料电池', '碳交易', '碳税', '碳排放', '碳达峰', '碳中和', 'ESG', 'ESG投资',
+    '绿色金融', '绿电', '核电', '电网', '充电桩', '可再生能源', '清洁能源',
+    '页岩气', '可燃冰', '供应链风险',
+  ],
+  gold: [
+    '黄金定价', '实际利率', '美元指数', '央行购金', '金银比', '铂金', '钯金',
+    '央行储备', '去美元化', '黄金投资工具', '实物金', '纸黄金', '黄金ETF',
+    '黄金期货', '通胀对冲', '金条', '金币', '伦敦金', 'COMEX黄金', '黄金储备',
+    '避险资产', '避险需求',
+  ],
+  a: [
+    '板块轮动', '周期股', '成长股', '价值股', '防御股', '政策驱动', '产业政策',
+    '监管动态', 'IPO节奏', '外资流向', '沪深港通', '注册制', '注册制改革',
+    '退市制度', '退市风险', '壳价值', '上证50', '沪深300', '中证500', '创业板指',
+    '白酒', '医药', '新能源', '半导体', '基建', '打新', '可转债', '定增',
+    'ETF套利', '北交所', '券商股', '银行股', '保险股', '地产股', '消费股',
+    '题材股', '绩优股', '高股息', '红利指数', '国家队', '汇金', '平准基金',
+    '私有化', 'IPO',
+  ],
+  us: [
+    '科技巨头', 'FAANG', 'AI概念股', '市值集中度', '中概股', '退市风险', '私有化',
+    'VIE', 'VIE架构', '美联储政策', '加息', '降息', '点阵图', '缩表', '财报季',
+    'EPS', '营收指引', '市场预期差', '期权市场', 'Put/Call', 'Gamma Squeeze',
+    'SPAC', 'IPO', '新股', '新股炒作', '全球资金配置', '美元霸权', '资产再平衡',
+    '科技七巨头', 'AI芯片', 'AI算力', '云计算', '数据中心', '半导体', '芯片股',
+    '英伟达财报', '特斯拉交付', '苹果发布会', '纳斯达克100', '罗素2000',
+    '道琼斯指数', '标普500',
+  ],
+  quantum: [
+    '量子计算', '量子比特', '量子纠错', '量子通信', '量子密钥分发', '量子卫星',
+    '量子传感', '量子精密测量', '后量子密码', '后量子密码学', '抗量子', '抗量子加密',
+    '量子芯片', '量子霸权', '量子优越性', '量子科技', '量子产业链', '量子算法',
+    '量子软件', '量子硬件', '量子云', '量子互联网',
+  ],
+  crypto: [
+    '减半', '减半周期', '比特币ETF', '以太坊ETF', '数字黄金', 'Layer2',
+    '升级路线图', 'Gas费', 'DeFi', 'DEX', 'NFT', 'GameFi', '链游', '流动性挖矿', '链上数据',
+    '链上活跃地址', '巨鲸', '巨鲸动向', 'RWA', '现实世界资产代币化', '国债代币化',
+    '房地产上链', 'USDT', 'USDC', '加密监管', '加密法案', 'SEC诉讼', 'Coinbase',
+    'Binance', '币安', 'TVL', 'Staking', '空投', 'meme币', 'MEME币', '区块链安全',
+    '数字资产',
+  ],
+  futures: [
+    '商品期货', '原油', '铜', '棉花', '金融期货', '股指期货', '国债期货', '外汇期货',
+    '期权策略', '跨式', '蝶式', '备兑开仓', '套期保值', '基差', '现货与期货',
+    '跨期套利', '持仓报告', 'COT报告', '黑色系', '有色系', '铝', '沪铜', '沪铝',
+    '沪镍', '沪锌', '沪金', '沪银', '生猪', '白糖', '棕榈油', '菜粕', '豆粕',
+    'LME', 'COMEX', 'CFTC', '非商业持仓', '原油期货',
+  ],
+  economy: [
+    '货币政策', '存款准备金率', '存准率', '公开市场操作', '财政政策', '政府支出',
+    '税收政策', '国债发行', '核心通胀', '就业数据', '薪资增长', '经济周期',
+    '经济复苏', '经济过热', '滞胀', '国际贸易', '贸易顺差', '贸易逆差',
+    '人民币汇率', '离岸人民币', '外汇储备', '资本流动', '中国经济', '中国经济转型',
+    '房地产调整', '消费升级', '新质生产力', '全球经济', 'G20', '金砖', '金砖扩员',
+    '去全球化', '反全球化', '通胀预期', '通缩压力', '财政赤字', '政府债务',
+    '主权债务', '债务上限', '利率决议', '央行购债', '量化宽松', 'QE', 'QT',
+    '贸易摩擦',
+  ],
+};
+
+// ASCII 词加边界，避免 SPAC 命中 space、EPS 命中 steps
+function literalPattern(term) {
+  let pattern = String(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (/^[A-Za-z0-9]/.test(term)) pattern = `(?<![A-Za-z0-9])${pattern}`;
+  if (/[A-Za-z0-9]$/.test(term)) pattern = `${pattern}(?![A-Za-z0-9])`;
+  return pattern;
+}
+
+for (const def of TOPIC_DEFS) {
+  const terms = [...new Set(EXTRA_TERMS[def.key] || [])];
+  if (terms.length) {
+    def.re = new RegExp(
+      `(?:${def.re.source})|(?:${terms.map(literalPattern).join('|')})`,
+      def.re.flags
+    );
+  }
+  // coreRe 只用于 test；去掉 g 避免 lastIndex 造成的状态问题
+  if (def.coreRe) def.coreRe = new RegExp(def.coreRe.source, 'i');
+}
+
 const TOPIC_BY_KEY = Object.fromEntries(TOPIC_DEFS.map((t) => [t.key, t]));
 
 /**
@@ -90,7 +202,7 @@ const TOPIC_BY_KEY = Object.fromEntries(TOPIC_DEFS.map((t) => [t.key, t]));
  * 选事件时优先从命中这些词的新闻里挑最热的一条。
  */
 const PRIORITY_RE =
-  /经济|美股|A股|战争|冲突|停火|石油|原油|油价|七巨头|七大巨头|magnificent seven|mag 7|黄仁勋|jensen huang|美联储|联储|\bfed\b|federal reserve|\bfomc\b|鲍威尔|powell|CPI|PPI|consumer price index|producer price index|加息|降息|利率|interest rate|rate decision|通胀|inflation|\becb\b|european central bank|lagarde|非农|就业|jobless|payrolls|关税|财报|earnings|英伟达|nvidia|苹果|apple|微软|microsoft|特斯拉|tesla|亚马逊|amazon|谷歌|google|\bmeta\b|黄金|金价|\bgold\b|bullion|\bsilver\b|期货|\bfutures\b|加密货币|数字货币|比特币|以太坊|稳定币|区块链|\bcrypto\b|\bbitcoin\b|\bethereum\b|blockchain|量子|quantum|GDP|PMI|社融|央行|证监会|\boil\b|\bcrude\b|\bbrent\b|\bwti\b|\bopec\b|hormuz|red sea|\bwars?\b|\bconflicts?\b|ceasefire|\bmilitary\b|missile|airstrike|\bsanctions?\b|wall street|nasdaq|s&p|\bdow\b|stock market|us stocks|a-shares?|china stocks|shanghai composite|shenzhen|white house|trump|tariff|treasury|yield/i;
+  /经济|美股|A股|战争|冲突|停火|石油|原油|油价|七巨头|七大巨头|magnificent seven|mag 7|黄仁勋|jensen huang|美联储|联储|\bfed\b|federal reserve|\bfomc\b|鲍威尔|powell|CPI|PPI|consumer price index|producer price index|加息|降息|利率|interest rate|rate decision|通胀|inflation|\becb\b|european central bank|lagarde|非农|就业|jobless|payrolls|关税|财报|earnings|英伟达|nvidia|苹果|apple|微软|microsoft|特斯拉|tesla|亚马逊|amazon|谷歌|google|\bmeta\b|黄金|金价|\bgold\b|bullion|\bsilver\b|期货|\bfutures\b|加密货币|数字货币|比特币|以太坊|稳定币|区块链|\bcrypto\b|\bbitcoin\b|\bethereum\b|blockchain|量子|quantum|GDP|PMI|社融|央行|证监会|\boil\b|\bcrude\b|\bbrent\b|\bwti\b|\bopec\b|hormuz|red sea|\bwars?\b|\bconflicts?\b|ceasefire|\bmilitary\b|missile|airstrike|\bsanctions?\b|wall street|nasdaq|s&p|\bdow\b|stock market|us stocks|a-shares?|china stocks|shanghai composite|shenzhen|white house|trump|tariff|treasury|yield|中东局势|巴以冲突|伊朗核问题|红海|台海|南海|中美关系|半导体|OPEC\+|页岩油|天然气|央行购金|去美元化|北向资金|沪深港通|注册制|中概股|点阵图|缩表|财报季|量子比特|量子纠错|后量子|减半|比特币ETF|\bDeFi\b|\bRWA\b|股指期货|国债期货|存款准备金率|公开市场操作|财政政策|新质生产力|\bG20\b|金砖|光伏|储能|氢能|碳交易/i;
 
 const DOMESTIC_EM = [
   { name: '东方财富', url: 'https://newsapi.eastmoney.com/kuaixun/v1/getlist_101_ajaxResult_50_1_.html', weight: 4 },
@@ -100,6 +212,24 @@ const DOMESTIC_EM = [
 
 const DOMESTIC_SINA =
   'https://zhibo.sina.com.cn/api/zhibo/feed?page=1&page_size=50&zhibo_id=152&tag_id=0&dire=f&dpc=1';
+
+// 新浪财经滚动（JSON，比 7×24 更偏财经/美股）
+const DOMESTIC_SINA_ROLL =
+  'https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2516&num=50';
+
+// 国内财经 RSS（已验证可用；人民网 RSS 更新时间停留在 2025，新华网条目无时间字段，均不加入）
+const DOMESTIC_RSS = [
+  {
+    name: '中新网财经',
+    url: 'https://www.chinanews.com.cn/rss/finance.xml',
+    weight: 3,
+  },
+  {
+    name: '界面新闻',
+    url: 'https://a.jiemian.com/index.php?m=article&a=rss',
+    weight: 2,
+  },
+];
 
 const OVERSEAS_FEEDS = [
   {
@@ -206,6 +336,76 @@ const OVERSEAS_FEEDS = [
   {
     name: 'The Quantum Insider',
     url: 'https://thequantuminsider.com/feed/',
+    weight: 3,
+  },
+  {
+    name: 'NPR Business',
+    url: 'https://feeds.npr.org/1006/rss.xml',
+    weight: 3,
+  },
+  {
+    name: 'Seeking Alpha',
+    url: 'https://seekingalpha.com/market_currents.xml',
+    weight: 3,
+  },
+  {
+    name: 'FXStreet',
+    url: 'https://www.fxstreet.com/rss/news',
+    weight: 3,
+  },
+  {
+    name: 'Mining.com',
+    url: 'https://www.mining.com/feed/',
+    weight: 3,
+  },
+  {
+    name: '日本央行',
+    url: 'https://www.boj.or.jp/en/rss/whatsnew.xml',
+    weight: 3,
+  },
+  {
+    name: 'The Block',
+    url: 'https://www.theblock.co/rss.xml',
+    weight: 3,
+  },
+  {
+    name: 'Blockworks',
+    url: 'https://blockworks.co/feed',
+    weight: 3,
+  },
+  {
+    name: 'Quantum Computing Report',
+    url: 'https://quantumcomputingreport.com/feed/',
+    weight: 3,
+  },
+  {
+    name: 'TechCrunch',
+    url: 'https://techcrunch.com/feed/',
+    weight: 2,
+  },
+  {
+    name: 'Ars Technica',
+    url: 'https://feeds.arstechnica.com/arstechnica/index',
+    weight: 2,
+  },
+  {
+    name: 'The Verge',
+    url: 'https://www.theverge.com/rss/index.xml',
+    weight: 2,
+  },
+  {
+    name: 'Politico Economy',
+    url: 'https://rss.politico.com/economy.xml',
+    weight: 2,
+  },
+  {
+    name: 'Fortune',
+    url: 'https://fortune.com/feed/',
+    weight: 3,
+  },
+  {
+    name: 'CNBC Politics',
+    url: 'https://www.cnbc.com/id/10000113/device/rss/rss.html',
     weight: 3,
   },
 ];
@@ -344,6 +544,15 @@ function parseSina(json) {
     link: item.docurl || '',
     date: item.create_time,
     summary: cleanText(item.rich_text).slice(0, 400),
+  }));
+}
+
+function parseSinaRoll(json) {
+  return (json?.result?.data || []).map((item) => ({
+    title: headline(item.title),
+    link: item.url || item.wapurl || '',
+    date: item.ctime ? new Date(Number(item.ctime) * 1000).toISOString() : '',
+    summary: cleanText(item.intro || item.summary || item.title).slice(0, 400),
   }));
 }
 
@@ -486,6 +695,20 @@ function buildTopicBoard(items) {
 
 // ---------- 主入口 ----------
 
+// 控制并发，避免几十个源同时请求导致连接被重置
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      out[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 export async function collectHotNews({ now = Date.now() } = {}) {
   const errors = [];
   const seen = new Map();
@@ -493,7 +716,7 @@ export async function collectHotNews({ now = Date.now() } = {}) {
   const overseas = [];
 
   const domesticTasks = [
-    ...DOMESTIC_EM.map((src) =>
+    ...DOMESTIC_EM.map((src) => () =>
       fetchText(src.url)
         .then((text) => ({ src, items: parseEastMoney(text) }))
         .catch((err) => {
@@ -501,15 +724,31 @@ export async function collectHotNews({ now = Date.now() } = {}) {
           return null;
         })
     ),
-    fetchJson(DOMESTIC_SINA)
-      .then((json) => ({ src: { name: '新浪财经', weight: 3 }, items: parseSina(json) }))
-      .catch((err) => {
-        errors.push({ section: 'cn', source: '新浪财经', message: err.message });
-        return null;
-      }),
+    () =>
+      fetchJson(DOMESTIC_SINA)
+        .then((json) => ({ src: { name: '新浪财经', weight: 3 }, items: parseSina(json) }))
+        .catch((err) => {
+          errors.push({ section: 'cn', source: '新浪财经', message: err.message });
+          return null;
+        }),
+    () =>
+      fetchJson(DOMESTIC_SINA_ROLL)
+        .then((json) => ({ src: { name: '新浪财经', weight: 4 }, items: parseSinaRoll(json) }))
+        .catch((err) => {
+          errors.push({ section: 'cn', source: '新浪财经滚动', message: err.message });
+          return null;
+        }),
+    ...DOMESTIC_RSS.map((src) => () =>
+      fetchText(src.url)
+        .then((text) => ({ src, items: parseRss(text) }))
+        .catch((err) => {
+          errors.push({ section: 'cn', source: src.name, message: err.message });
+          return null;
+        })
+    ),
   ];
 
-  const overseasTasks = OVERSEAS_FEEDS.map((src) =>
+  const overseasTasks = OVERSEAS_FEEDS.map((src) => () =>
     fetchText(src.url, { encoding: src.encoding || 'utf-8' })
       .then((xml) => ({ src, items: parseRss(xml) }))
       .catch((err) => {
@@ -519,8 +758,8 @@ export async function collectHotNews({ now = Date.now() } = {}) {
   );
 
   const [cnResults, usResults] = await Promise.all([
-    Promise.all(domesticTasks),
-    Promise.all(overseasTasks),
+    mapLimit(domesticTasks, 4, (task) => task()),
+    mapLimit(overseasTasks, 8, (task) => task()),
   ]);
 
   for (const result of cnResults) {

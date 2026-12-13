@@ -7,8 +7,8 @@
 - 币圈：总市值、市值前 10、恐慌贪婪指数
 - 期货：金、银、铜、铝、原油、碳酸锂，较前一日涨跌
 - 外汇：人民币兑 8 种主要货币
-- 宏观：中美要闻（东方财富 + 新浪 7×24，自动分类）
-- 热点速递：每 1.15 小时抓取中外公开来源，从经济/美股/A股/战争/石油/七巨头/黄仁勋/美联储/CPI/PPI/加息等主线中选出**最热的一条**，封面使用「热点事件 + 时间」，正文只围绕这一条写「事情是什么 / 会产生哪些影响 / 后续还应该关注哪些方面」
+- 宏观：中美要闻（东方财富、新浪 7×24 / 滚动、中新网财经、界面新闻，自动分类）
+- 热点速递：每 1.15 小时抓取中外公开来源，从战争/石油/能源/黄金/A股/美股/量子/加密/期货/经济等主线中选出**最热的一条**，封面使用「热点事件 + 时间」，正文只围绕这一条写「事情是什么 / 会产生哪些影响 / 后续还应该关注哪些方面」
 
 ## 快速开始
 
@@ -63,13 +63,17 @@ npm start
 | `npm run hot:build` | `node scripts/hot-build.js` | 抓热点，生成封面和 3–4 张长图，不发布 | 预览热点 |
 | `npm run hot:publish` | `node scripts/hot-publish.js` | 发布最近一次热点到百家号 | 手动补发 |
 | `npm run hot:run` | `node scripts/hot-topic.js` | 按关键词生成 + 校验 + 必要时 agent + 发布 | 立即发一条 |
+| `npm run hot:run:toutiao` | `node scripts/hot-topic.js --toutiao` | 按关键词生成，只发今日头条 | 头条分发 |
+| `npm run hot:run:all` | `node scripts/hot-topic.js --both` | 按关键词生成，同时发百家号和今日头条 | 双平台分发 |
 | `npm run hot:draft` | `node scripts/hot-topic.js --draft` | 生成并保存到百家号草稿 | 先审稿 |
 | `npm run hot:agent` | `node scripts/hot-agent-topic.js` | 用预置专题生成并发布 | 分析型专题 |
 | `npm run hot:agent:toutiao -- --topic=<专题>` | `node scripts/hot-agent-toutiao.js` | 生成 agent 专题并只发今日头条 | 头条分发 |
 | `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 抗量子/加密货币固定入口 | 固定主题 |
 | `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=抗量子加密对加密货币的影响 --draft` | 生成并存草稿 | 先审稿 |
 | `npm run hot:quantum:toutiao` | `node scripts/hot-agent-toutiao.js --topic=抗量子加密对加密货币的影响` | 只生成并发布到今日头条 | 头条分发 |
-| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟生成并发布 | 热点定时 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟生成并发布到百家号 | 热点定时 |
+| `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台定时 |
+| `npm run cron:hot:all:bg` | `node cron-hot-daemon.js start --both` | 后台常驻，双平台发布 | 长期双平台 |
 | `npm run toutiao:login` | `node scripts/login-toutiao.js` | 登录今日头条 | 首次/登录失效 |
 | `npm run toutiao:hot` | `node scripts/publish-toutiao.js --hot` | 把最近热点发到今日头条 | 热点分发 |
 | `npm run fix:existing -- <文章ID>` | `node scripts/fix-existing.js` | 修改已发布文章并重新发布 | 修文 |
@@ -173,6 +177,9 @@ npm run hot:publish
 # 启动定时器：默认启动即跑一轮，之后每 69 分钟（1.15 小时）一轮
 npm run cron:hot
 
+# 同时发布到百家号和今日头条
+npm run cron:hot:all
+
 # 只跑一轮，跑完退出（适合手动补发 / 测试）
 npm run cron:hot -- --now
 
@@ -189,9 +196,10 @@ HOT_PUBLISH=false npm run cron:hot -- --now
 解释：
 
 - `npm run cron:hot`：进程常驻，内部依次调用 `scripts/hot-build.js` 和 `scripts/hot-publish.js`；每轮完成后再等待 69 分钟进入下一轮，避免任务重叠。终端关闭进程就停止，长期运行请用 pm2。
+- `npm run cron:hot:all`：同上，但每轮在百家号之后继续发布到今日头条；头条默认带 `--no-wait`，不等待人工确认。任一平台失败不会阻塞另一个平台，本轮最终会以失败状态记录。
 - `-- --now`：立即执行一轮，完成后退出，不会进入循环。发布失败时退出码为非 0，便于外部脚本判断。
 - `-- --no-initial`：启动后不立即跑，适合在指定时间窗口前预热进程。
-- `-- --check`：只打印 `intervalMinutes`、`timezone`、`publish` 等配置，不抓数据、不发布。
+- `-- --check`：只打印 `intervalMinutes`、`timezone`、`publish`、`publishTargets`、`toutiaoNoWait` 等配置，不抓数据、不发布。
 - `HOT_PUBLISH=false`：只生成封面和长图，跳过百家号发布，适合先观察内容质量。
 
 后台常驻（推荐）：
@@ -201,6 +209,23 @@ pm2 start scripts/cron-hot.js --name hot-brief
 pm2 save
 pm2 logs hot-brief        # 查看运行日志
 ```
+
+不想装 pm2 时，项目根目录自带 `cron-hot-daemon.js`，一条命令后台启动，关闭终端/锁屏都不影响：
+
+```bash
+node cron-hot-daemon.js start          # 后台启动，默认启动即跑一轮（只发百家号）
+node cron-hot-daemon.js start --both   # 后台启动，同时发百家号和今日头条
+node cron-hot-daemon.js start --toutiao # 后台启动，只发今日头条
+node cron-hot-daemon.js start --no-initial   # 等第一个间隔再跑
+node cron-hot-daemon.js status         # 查看 PID、运行时长、最近日志
+node cron-hot-daemon.js logs -f        # 持续跟踪日志
+node cron-hot-daemon.js stop           # 停止（连同正在跑的子进程）
+node cron-hot-daemon.js restart        # 重启
+```
+
+也可以走 npm：`npm run cron:hot:bg`、`npm run cron:hot:all:bg`（双平台）、`npm run cron:hot:status`、`npm run cron:hot:logs`、`npm run cron:hot:stop`。日志在 `output/cron-hot.out.log`；PID 记录在 `output/cron-hot.daemon.json`。电脑仍需关闭睡眠（保留关显示器），否则定时器会暂停。
+
+完整的后台运行、休眠设置、开机自启和排查说明见 [cron-hot-background.md](cron-hot-background.md)。
 
 ### 指定关注词（追单个人物/公司/主题）
 
@@ -229,12 +254,27 @@ npm run hot:run -- --keyword=黄仁勋
 
 # 只存草稿
 npm run hot:run -- --keyword=黄仁勋 --draft
+
+# 只发今日头条（不发百家号）
+npm run hot:run:toutiao -- --keyword=黄仁勋 --no-wait
+
+# 同时发百家号和今日头条
+npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 ```
 
 `hot:run` 会先按参数生成内容，再调用发布：
 
 - 生成参数：`--keyword`、`--format`、`--article-template`、`--cover-template`
-- 发布参数：`--draft`、`--dry-run`、`--article-id`
+- 发布参数：`--draft`、`--dry-run`、`--article-id`、`--no-wait`
+- 分发参数：`--toutiao`（只发头条）、`--both`（同时发百家号和头条）
+
+说明：
+
+- `--no-wait` 会传给今日头条脚本，发布后不等待人工确认。
+- `--draft` 只对百家号生效；与 `--both` 同用时，百家号存草稿、今日头条正常发布。
+- `--dry-run` 只生成不发布，优先级高于 `--toutiao` / `--both`。
+- 内容校验不通过时，会先按 agent 兜底重新生成，再统一分发到目标平台。
+- `--both` 依次发布，单个平台失败不会阻塞另一个平台，最后以非 0 退出码提示部分失败。
 
 等价的两步命令：
 
@@ -252,9 +292,23 @@ npm run hot:publish
    - 检查「发生了什么」长度和影响分析是否完整。
    - 已知分析型专题自动改用 agent 生成；其他关键词会去掉关键词重试一次，仍不对则阻止发布。
 2. **内容正确时补充**
-   - agent 会补充关键数字、涉及主体、影响主线和后续关注。
+   - agent 会补充事件背景、前提原因、关键数字、涉及主体、影响主线和后续关注。
+   - 背景按事件类型生成（宏观、公司、地缘、政策、量子、加密、商品、行情），并针对通胀、就业、美联储、量子+加密等细分场景给出前提知识；原因只补充原文没有的新解释，不再复述事件本身。
 3. **自动插入重要内容**
-   - 补充内容以「补充要点」形式自动插入「事情是什么」卡片，长图直接可见。
+   - 「背景与原因」和「补充要点」会自动插入「事情是什么」卡片，长图直接可见。
+   - format-3 已有独立的「发生的原因」板块，此时卡片内只补背景，避免重复。
+
+### 原文正文补充
+
+`hot-build` 生成时会抓取入选事件的原文链接（`event.url`），清洗正文后只取 1–3 句补充背景与原因：
+
+- 中文正文直接使用；英文正文挑一段约 160–420 字符的关键段落机翻，失败则跳过。
+- 正文与事件无关（跳转首页、付费墙、403）或抓不到时，自动回退到标题/摘要 + 类型知识，不影响发布。
+- 只做短摘录，不保存、不转载全文；抓取结果记录在 `data.json` 的 `article` 字段（`ok / mode / length / error`）。
+- 开关：
+  - `HOT_ARTICLE_FETCH=false`：关闭原文抓取
+  - `HOT_ARTICLE_TRANSLATE=false`：不翻译英文正文（只对中文源生效）
+- 已知抓取不到：新浪财经 7×24（前端渲染）、Nasdaq（403）等，会自动回退。
 
 手工触发 agent 专题：
 
@@ -401,6 +455,12 @@ npm run toutiao:hot
 
 # 不等待人工确认，发布后直接结束（适合自动化）
 npm run toutiao:hot -- --no-wait
+
+# 一条命令：按关键词生成，只发今日头条
+npm run hot:run:toutiao -- --keyword=黄仁勋 --no-wait
+
+# 一条命令：按关键词生成，同时发百家号和今日头条
+npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 ```
 
 今日头条发布的是热点速递的 3–4 张长图，正文会带事件时间、当前模板导语和 `#股票投资# #实时国际消息#`。如果专用封面上传未触发，会使用头条自动封面。
@@ -412,20 +472,24 @@ npm run toutiao:hot -- --no-wait
 | `npm run hot:build` | `node scripts/hot-build.js` | 生成热点内容，不发布 | 预览 |
 | `npm run hot:publish` | `node scripts/hot-publish.js` | 发布最新生成内容到百家号 | 手动补发 |
 | `npm run hot:run` | `node scripts/hot-topic.js` | 生成 + 校验 + agent 补充/重生成 + 发布 | 立即发一条 |
+| `npm run hot:run:toutiao` | `node scripts/hot-topic.js --toutiao` | 生成 + 校验，只发今日头条 | 头条分发 |
+| `npm run hot:run:all` | `node scripts/hot-topic.js --both` | 生成 + 校验，同时发百家号和今日头条 | 双平台分发 |
 | `npm run hot:draft` | `node scripts/hot-topic.js --draft` | 生成并存草稿 | 先审稿 |
 | `npm run hot:agent` | `node scripts/hot-agent-topic.js` | 用预置专题生成并发布 | 分析型专题 |
 | `npm run hot:agent:toutiao -- --topic=<专题>` | `node scripts/hot-agent-toutiao.js` | 生成 agent 专题并只发今日头条 | 头条分发 |
 | `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 固定主题生成并发布 | 抗量子/加密货币 |
 | `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=... --draft` | 固定主题存草稿 | 先审稿 |
 | `npm run hot:quantum:toutiao` | agent 生成 + `publish-toutiao.js --hot` | 固定主题发今日头条 | 头条分发 |
-| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟自动生成并发布 | 长期运营 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟自动生成并发布到百家号 | 长期运营 |
+| `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台运营 |
 | `npm run cron:hot -- --now` | 同上，跑一轮后退出 | 立即执行一次 | 测试 |
 | `npm run cron:hot -- --check` | 同上，只打印配置 | 查看间隔和发布开关 | 排查配置 |
 
 ### 流程与输出
 
-- **数据源**：国内东方财富、新浪财经 7×24；海外 CNBC（Top / Markets / Economy / World / Oil / Asia / Tech）、MarketWatch、WSJ Markets / World、Nasdaq、OilPrice，以及美联储、欧洲央行、美国能源信息署（EIA）、美国证监会（SEC）等官方公开源。同一事件被中外来源同时报道时会合并去重。
-- **选事件**：先按来源权重、时效、关键词、涨跌词综合打分，再优先从命中「经济、美股、A股、战争、石油、七巨头、黄仁勋、美联储、CPI、PPI、加息、降息、通胀、非农、关税、财报、英伟达、黄金」等主线的新闻里挑**最热的一条**；同一事件默认 24 小时内不重复发布或存草稿（`HOT_DEDUPE_HOURS`），已用过则自动顺延到下一条未使用的热点。
+- **数据源**：国内东方财富（3 个快讯源）、新浪财经 7×24、新浪财经滚动、中新网财经、界面新闻；海外 CNBC（Top / Markets / Economy / World / Oil / Asia / Tech / Politics）、MarketWatch、WSJ Markets / World、Nasdaq、OilPrice、NPR Business、Seeking Alpha、FXStreet、Mining.com、Fortune、Politico Economy，以及美联储、欧洲央行、日本央行、美国能源信息署（EIA）、美国证监会（SEC）等官方公开源；加密 Cointelegraph、Decrypt、The Block、Blockworks；量子 The Quantum Insider、Quantum Computing Report；科技 TechCrunch、Ars Technica、The Verge。同一事件被中外来源同时报道时会合并去重。
+- **选事件**：先按来源权重、时效、关键词、涨跌词综合打分，再优先从命中「经济、美股、A股、战争、石油、能源、黄金、量子、加密、期货、中东局势、巴以冲突、台海/南海、中美关系、半导体、OPEC+、页岩油、天然气、央行购金、去美元化、北向资金、注册制、中概股、点阵图、缩表、财报季、量子比特、比特币ETF、DeFi、RWA、股指期货、存款准备金率、财政政策、新质生产力、光伏/储能/氢能」等主线的新闻里挑**最热的一条**；同一事件默认 24 小时内不重复发布或存草稿（`HOT_DEDUPE_HOURS`），已用过则自动顺延到下一条未使用的热点；只生成、不发布时，同一事件默认 6 小时内也不会重复选中（`HOT_GENERATED_DEDUPE_HOURS`），避免反复预览到同一条。
+- **热点词汇**：每个板块都扩充了细分词，例如战争下的中东局势/红海航运/台海/军工产业链，石油下的 OPEC+/页岩油/战略储备，黄金下的央行购金/实际利率/金银比，A股下的板块轮动/沪深港通/注册制，美股下的 FAANG/AI概念股/点阵图/期权市场，量子下的量子比特/量子纠错/后量子密码，加密下的减半/DeFi/RWA/NFT，期货下的股指期货/套期保值/基差，经济下的存款准备金率/公开市场操作/新质生产力。过于宽泛的词（如「硬件」「软件」「算法」「政策」「交易量」）不单独收录，改用「量子硬件」「量子算法」这类限定词，避免误判。
 - **正文结构**：只写这一条热点，固定三部分——**事情是什么**（根据事件类型自动生成：公司/人物、宏观数据、地缘局势、政策监管、大宗商品、市场行情，分别展示事件经过、涉及主体、关键数字、市场反应等字段）、**会产生哪些影响**（对美股、对A股分别给出利好板块/利空板块及传导逻辑、推演逻辑；只保留与事件相关的原油/黄金价格）、**后续还应该关注哪些方面**（验证清单与分析置信度）。长图文末和百家号发布正文会固定带上 `#股票投资# #实时国际消息#` 话题。
 - **封面**：热点事件标题 + 北京时间 + 对美股/A股方向（1200×900），英文事件自动翻译成中文；10 套封面版式每次随机选择。
 - **正文样式**：10 套正文模板（配色、头图、栏目标题、卡片圆角、字体）每次随机选择，尽量不连续使用同一套。
@@ -443,12 +507,14 @@ npm run toutiao:hot -- --no-wait
 HOT_INTERVAL_MINUTES=69   # 1.15 小时 = 69 分钟
 HOT_RUN_ON_START=true     # 启动时先跑一轮
 HOT_PUBLISH=true          # false = 只生成不发布
-HOT_DEDUPE_HOURS=24       # 同一事件去重窗口
+HOT_DEDUPE_HOURS=24       # 已发布/草稿事件的去重窗口
+HOT_GENERATED_DEDUPE_HOURS=6  # 只生成不发布时的去重窗口
+HOT_TOUTIAO_NO_WAIT=true  # 定时发头条时不等待人工确认
 HOT_TRANSLATE=true        # 英文标题自动翻译，失败回退原文
 HOT_KEEP_DIRS=72          # 保留最近多少个热点输出目录
 ```
 
-> `cron:hot` 使用长图版**直接发布**（不走 `PUBLISH_MODE` 草稿模式）。首次使用请先 `npm run login` 完成百家号扫码登录；发布频率较高时建议先用 `HOT_PUBLISH=false` 观察内容质量。
+> `cron:hot` 使用长图版**直接发布**（不走 `PUBLISH_MODE` 草稿模式）。首次使用请先 `npm run login` 完成百家号扫码登录；发布频率较高时建议先用 `HOT_PUBLISH=false` 观察内容质量。`cron:hot:all` 还需要先 `npm run toutiao:login`；头条默认不等待人工确认（把 `HOT_TOUTIAO_NO_WAIT` 设为 `false` 可改为等待）。
 
 ## 定时与发布
 
@@ -676,7 +742,7 @@ node scripts/publish-manual.js
 | 美股指数 / 七巨头 / 日K | 新浪美股 | — |
 | 纳指 / 标普资金 | 东方财富 QQQ、SPY 主力资金（ETF 代理） | 显示“暂缺” |
 | 币圈 | CoinLore + Alternative.me | — |
-| 宏观 | 东方财富 7×24 + 新浪 7×24 | 单源失败不影响另一源 |
+| 宏观 | 东方财富快讯 + 新浪 7×24 / 滚动 + 中新网财经 + 界面新闻 | 单源失败不影响其他源 |
 
 任一板块失败只会显示“暂缺”，不会中断整份早报；接口返回的 `errors` 字段会列出失败项。
 
@@ -716,7 +782,7 @@ scripts/           login / generate / publish / hot-build / hot-publish / cron-h
 
 **定时没触发**：确认 `CRON_ENABLED=true`、服务器时区为 `Asia/Shanghai`，且进程一直存活。
 
-**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认每 69 分钟（1.15 小时）一轮；同一事件默认 24 小时内不重复发布，若已发过会自动选下一条未使用的热点。可用 `HOT_INTERVAL_MINUTES`、`HOT_DEDUPE_HOURS` 调整。
+**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认每 69 分钟（1.15 小时）一轮；同一事件默认 24 小时内不重复发布，若已发过会自动选下一条未使用的热点。只运行 `hot:build` 或 `HOT_PUBLISH=false` 预览时，过去 6 小时生成过的事件也会跳过，不会每次都是同一条。可用 `HOT_INTERVAL_MINUTES`、`HOT_DEDUPE_HOURS`、`HOT_GENERATED_DEDUPE_HOURS` 调整。
 
 **热点速递只想生成不想发**：把 `.env` 的 `HOT_PUBLISH` 设为 `false`，或运行 `npm run hot:build`；`npm run cron:hot -- --now` 可立即跑一轮。
 

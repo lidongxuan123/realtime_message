@@ -24,8 +24,32 @@ if (!Number.isFinite(INTERVAL_MINUTES) || INTERVAL_MINUTES < 5) {
 
 const INTERVAL_MS = Math.round(INTERVAL_MINUTES * 60 * 1000);
 const RUN_ON_START = process.env.HOT_RUN_ON_START !== 'false' && !process.argv.includes('--no-initial');
-const PUBLISH = process.env.HOT_PUBLISH !== 'false';
 const TIMEZONE = config.timezone || 'Asia/Shanghai';
+// 定时任务面向普通读者，必须包含「会产生什么影响」；format-2 / format-3 没有影响板块。
+const IMPACT_FORMATS = ['format-1', 'full'];
+const FORCED_FORMAT = String(process.env.HOT_FORMAT || '').trim();
+
+// 发布目标：默认百家号；--toutiao 只发头条；--both 同时发百家号和头条
+const TOUTIAO_ONLY = process.argv.includes('--toutiao');
+const BOTH = process.argv.includes('--both');
+const PUBLISH_ENABLED = process.env.HOT_PUBLISH !== 'false';
+const PUBLISH_BAIJIAHAO = PUBLISH_ENABLED && !TOUTIAO_ONLY;
+const PUBLISH_TOUTIAO = PUBLISH_ENABLED && (TOUTIAO_ONLY || BOTH);
+const TOUTIAO_ARGS = ['--hot'];
+// 定时任务默认无人值守，不等待头条页面的人工确认
+if (process.env.HOT_TOUTIAO_NO_WAIT !== 'false') TOUTIAO_ARGS.push('--no-wait');
+
+function publishTargetText() {
+  if (!PUBLISH_ENABLED) return '关';
+  const targets = [PUBLISH_BAIJIAHAO && '百家号', PUBLISH_TOUTIAO && '今日头条'].filter(Boolean);
+  return targets.length ? targets.join('+') : '关';
+}
+
+function buildArgs() {
+  if (FORCED_FORMAT) return [`--format=${FORCED_FORMAT}`];
+  const format = IMPACT_FORMATS[Math.floor(Math.random() * IMPACT_FORMATS.length)];
+  return [`--format=${format}`];
+}
 
 if (process.argv.includes('--check')) {
   console.log(
@@ -34,8 +58,11 @@ if (process.argv.includes('--check')) {
         intervalMinutes: INTERVAL_MINUTES,
         intervalMs: INTERVAL_MS,
         runOnStart: RUN_ON_START,
-        publish: PUBLISH,
+        publish: PUBLISH_ENABLED,
+        publishTargets: publishTargetText(),
+        toutiaoNoWait: TOUTIAO_ARGS.includes('--no-wait'),
         timezone: TIMEZONE,
+        format: FORCED_FORMAT || `random(${IMPACT_FORMATS.join(' / ')})`,
         minutesPerDay: Math.round((24 * 60) / INTERVAL_MINUTES),
       },
       null,
@@ -87,16 +114,42 @@ async function runOnce() {
   let ok = true;
   const started = Date.now();
   try {
-    log('开始生成热点速递');
-    await runStep('scripts/hot-build.js');
+    const buildArgsList = buildArgs();
+    log(`开始生成热点速递（内容结构：${buildArgsList[0].replace('--format=', '')}）`);
+    await runStep('scripts/hot-build.js', buildArgsList);
     log('热点速递生成完成');
 
-    if (PUBLISH) {
+    const failures = [];
+
+    if (PUBLISH_BAIJIAHAO) {
       log('开始发布百家号');
-      await runStep('scripts/hot-publish.js');
-      log('百家号发布流程结束');
-    } else {
+      try {
+        await runStep('scripts/hot-publish.js');
+        log('百家号发布流程结束');
+      } catch (err) {
+        failures.push(`百家号：${err.message}`);
+        log(`百家号发布失败：${err.message}`);
+      }
+    }
+
+    if (PUBLISH_TOUTIAO) {
+      log(
+        `开始发布今日头条${TOUTIAO_ARGS.includes('--no-wait') ? '（不等待人工确认）' : ''}`
+      );
+      try {
+        await runStep('scripts/publish-toutiao.js', TOUTIAO_ARGS);
+        log('今日头条发布流程结束');
+      } catch (err) {
+        failures.push(`今日头条：${err.message}`);
+        log(`今日头条发布失败：${err.message}`);
+      }
+    }
+
+    if (!PUBLISH_BAIJIAHAO && !PUBLISH_TOUTIAO) {
       log('HOT_PUBLISH=false，跳过发布');
+    }
+    if (failures.length) {
+      throw new Error(`发布未全部成功（${failures.join('；')}）`);
     }
 
     log(`本轮完成，耗时 ${Math.round((Date.now() - started) / 1000)} 秒`);
@@ -124,8 +177,14 @@ if (process.argv.includes('--now')) {
 log(
   `热点速递定时器已启动：每 ${INTERVAL_MINUTES} 分钟（约 ${(INTERVAL_MINUTES / 60).toFixed(
     2
-  )} 小时）一轮，时区 ${TIMEZONE}，发布=${PUBLISH ? '开' : '关'}`
+  )} 小时）一轮，时区 ${TIMEZONE}，发布=${publishTargetText()}，内容结构=${
+    FORCED_FORMAT || `随机(${IMPACT_FORMATS.join('/')})`
+  }`
 );
+
+if (FORCED_FORMAT && !IMPACT_FORMATS.includes(FORCED_FORMAT)) {
+  log(`注意：HOT_FORMAT=${FORCED_FORMAT} 不含「会产生什么影响」板块，可能不满足完整分享要求`);
+}
 
 if (RUN_ON_START) {
   await runOnce();

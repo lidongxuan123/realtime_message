@@ -17,7 +17,7 @@ const TYPE_RULES = [
   {
     id: 'policy',
     label: '政策 / 监管',
-    re: /证监会|国务院|政治局|财政部|发改委|降准|\blpr\b|专项债|稳增长|刺激政策|资本市场|监管|平准基金|汇金/i,
+    re: /证监会|国务院|政治局|财政部|发改委|商务部|工信部|市场监管|约谈|新闻发言人|降准|\blpr\b|专项债|稳增长|刺激政策|资本市场|监管|平准基金|汇金/i,
   },
   {
     id: 'macro',
@@ -334,6 +334,9 @@ const CAUSE_PATTERNS = [
   /受([^。；，]{4,30})影响/g,
   /在([^。；，]{4,30})的(?:背景|影响|带动|情况)下/g,
   /原因是([^。；，]{4,40})/g,
+  /自([^。；，]{4,30})以来/g,
+  /随着([^。；，]{4,40})/g,
+  /在([^。；，]{4,30})(?:之后|后)/g,
   /\b(?:as|because|due to|after|amid|following)\s+([^.,;]{8,80})/gi,
 ];
 
@@ -369,6 +372,39 @@ const THEME_CAUSES = {
   'bank-stress': ['银行流动性或信用风险', '风险偏好下降'],
 };
 
+const TYPE_CAUSE_FALLBACK = {
+  company: '盈利预期、估值或行业景气的重新定价',
+  macro: '数据与市场预期之间的落差',
+  geopolitics: '局势升级或缓和带来的风险溢价变化',
+  policy: '政策方向、力度或落地节奏的变化',
+  quantum: '技术进展或标准化预期的变化',
+  crypto: '资金面、监管预期或风险偏好的变化',
+  commodity: '供需、库存或风险溢价的变化',
+  market: '资金面与风险偏好的变化',
+  other: '事件直接触发，叠加市场情绪与板块资金轮动',
+};
+
+function bigrams(text) {
+  const value = normalizeForCompare(text);
+  const out = new Set();
+  for (let i = 0; i < value.length - 1; i++) out.add(value.slice(i, i + 2));
+  return out;
+}
+
+/** 判断两句话是否在说同一件事（包含关系或二元组 Jaccard 重合度足够高） */
+export function similarText(a, b, threshold = 0.4) {
+  const na = normalizeForCompare(a);
+  const nb = normalizeForCompare(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const A = bigrams(na);
+  const B = bigrams(nb);
+  if (!A.size || !B.size) return false;
+  let inter = 0;
+  for (const gram of A) if (B.has(gram)) inter++;
+  return inter / (A.size + B.size - inter) >= threshold;
+}
+
 function extractCausalPhrases(text) {
   const out = [];
   const value = String(text || '');
@@ -384,10 +420,27 @@ function extractCausalPhrases(text) {
   return out;
 }
 
-/** 梳理事件原因：优先取标题/摘要里的因果句，再用主题映射补充推断 */
-export function buildEventCauses(event = {}, impact = {}) {
+/**
+ * 梳理事件原因：原文正文化先，其次标题/摘要，最后用主题映射补推断。
+ * what 已包含的因果句不再重复展示，只补充用户还没看到的解释。
+ */
+export function buildEventCauses(event = {}, impact = {}, what = '', articleText = '') {
   const text = `${event.titleZh || event.title || ''} ${event.summaryZh || event.summary || ''}`;
-  const factual = extractCausalPhrases(text).slice(0, 2);
+  const rawCauses = [];
+  const candidates = [
+    ...(articleText ? extractCausalPhrases(articleText) : []),
+    ...extractCausalPhrases(text),
+  ];
+  for (const phrase of candidates) {
+    if (rawCauses.some((item) => similarText(item, phrase))) continue;
+    rawCauses.push(phrase);
+    if (rawCauses.length >= 4) break;
+  }
+  const factual = (what ? rawCauses.filter((phrase) => !similarText(what, phrase)) : rawCauses).slice(
+    0,
+    2
+  );
+
   const inferred = [];
   for (const theme of impact.themes || []) {
     for (const cause of THEME_CAUSES[theme.id] || []) {
@@ -399,15 +452,180 @@ export function buildEventCauses(event = {}, impact = {}) {
   const reasons = factual.map((text) => ({ text, inferred: false }));
   for (const cause of inferred) {
     if (reasons.length >= 3) break;
-    const overlaps = reasons.some(
-      (r) => r.text === cause || r.text.includes(cause) || cause.includes(r.text)
-    );
-    if (!overlaps) reasons.push({ text: cause, inferred: true });
+    if (reasons.some((r) => similarText(r.text, cause))) continue;
+    reasons.push({ text: cause, inferred: true });
+  }
+  // 没有新解释时，至少保留一条原文因果句，避免「原因」板块空白
+  if (!reasons.length && rawCauses.length) {
+    reasons.push({ text: rawCauses[0], inferred: false });
   }
   if (!reasons.length) {
-    reasons.push({ text: '事件直接触发，叠加市场情绪与板块资金轮动。', inferred: true });
+    const typeId = classifyType(text, event.titleZh || event.title || '').id;
+    reasons.push({
+      text: TYPE_CAUSE_FALLBACK[typeId] || TYPE_CAUSE_FALLBACK.other,
+      inferred: true,
+    });
   }
   return reasons.slice(0, 3);
+}
+
+/**
+ * 背景与前提：回答“这件事为什么发生、需要先知道什么”。
+ * 先取摘要里带背景/因果标记的句子，再用类型知识补足前提，避免只交代事件本身。
+ */
+const BACKGROUND_MARKERS =
+  /此前|早前|早些时候|上周|上月|去年|今年|自[^。；，]{2,25}以来|长期以来|过去[^。；，]{0,10}(?:年|个月)|背景|由于|因为|受[^。；，]{2,20}影响|在[^。；，]{2,25}(?:背景|情况|环境)下|市场(?:担忧|预期|担心)|分析师|数据显示|报告显示|after|amid|due to|because|following|since|historically/i;
+
+function premiseFor(type, event = {}, impact = {}) {
+  const text = `${event.titleZh || event.title || ''} ${event.summaryZh || event.summary || ''}`;
+  const themes = (impact.themes || []).map((t) => t.label).filter(Boolean);
+
+  switch (type) {
+    case 'macro':
+      if (/CPI|PPI|通胀|inflation/i.test(text)) {
+        return [
+          '通胀数据是美联储利率路径的核心输入：数据高于预期通常意味着降息推迟，美债收益率和美元走强，高估值成长股承压；低于预期则相反。',
+          '单次通胀数据还要结合分项（能源、房租、服务）和趋势看，市场更关注核心分项是否持续降温。',
+        ];
+      }
+      if (/非农|就业|失业|payroll|jobless|unemployment/i.test(text)) {
+        return [
+          '就业数据通过“增长—通胀—利率”链条影响市场：就业过热会强化紧缩预期，就业走弱则提升降息预期。',
+          '市场通常同时看新增就业、失业率和薪资增速，三者方向不一致时，利率预期的反应会更纠结。',
+        ];
+      }
+      if (/美联储|联储|\bfed\b|fomc|鲍威尔|powell|利率|降息|加息/i.test(text)) {
+        return [
+          '美联储政策的核心是平衡通胀与就业，市场交易的不是决议本身，而是决议相对此前预期的落差。',
+          '点阵图、声明措辞和发布会表态都会影响利率路径定价，进而传导到美元、美债和风险资产。',
+        ];
+      }
+      return [
+        '宏观数据的背景是市场对增长与利率路径的定价，单次数据需要放在趋势中理解。',
+        themes.length ? `当前市场关注的主线包括${themes.join('、')}。` : '',
+      ].filter(Boolean);
+    case 'company':
+      return [
+        '个股消息需要区分“事实”与“预期差”：财报、指引、订单或高管表态之所以影响股价，是因为它们改变了市场对盈利和估值的假设。',
+        '同一消息在高低估值环境下的反应不同，后续还要看成交量、机构持仓和产业链公司的跟随。',
+      ];
+    case 'geopolitics':
+      return [
+        '地缘事件的传导链条通常是：冲突升级→供应中断概率上升→原油、黄金、美元等避险资产走强→风险资产承压；局势降级则反向。',
+        '市场会先评估事件是否影响能源运输、航运成本和全球风险偏好，再决定是否给风险溢价。',
+      ];
+    case 'policy':
+      return [
+        '政策事件通常按“预期—落地—验证”三段式交易：市场先交易方向，再观察力度和细则，最后看执行数据。',
+        '判断政策影响，除了方向，还要看覆盖范围、资金规模和落地节奏。',
+      ];
+    case 'quantum':
+      if (/加密|加密货币|比特币|crypto|bitcoin/i.test(text)) {
+        return [
+          '比特币、以太坊等公链目前主要使用 ECDSA / Schnorr 等椭圆曲线签名；量子计算机达到足够规模后，Shor 算法理论上可以破解这类签名。',
+          'NIST 已推进后量子密码（PQC）标准化，但钱包、交易所、托管机构和公链的签名迁移是长期工程，不是一次升级。',
+        ];
+      }
+      return [
+        '量子科技的背景是硬件规模、纠错能力和后量子密码标准化的进展，主题投资往往先于商业化落地。',
+        '判断相关消息的含金量，要看它是否改变了量子比特数、错误率或标准化时间表。',
+      ];
+    case 'crypto':
+      if (/量子|quantum/i.test(text)) {
+        return [
+          '比特币、以太坊等公链目前主要使用 ECDSA / Schnorr 等椭圆曲线签名；量子计算机达到足够规模后，Shor 算法理论上可以破解这类签名。',
+          'NIST 已推进后量子密码（PQC）标准化，但钱包、交易所、托管机构和公链的签名迁移是长期工程，不是一次升级。',
+        ];
+      }
+      return [
+        '加密资产的价格主线通常是美元流动性、监管预期和 ETF 资金流；短期价格由资金面主导，安全与合规叙事更多影响中长期估值。',
+        '链上数据、稳定币流动性和交易所资金流，是判断行情持续性的常用参照。',
+      ];
+    case 'commodity':
+      return [
+        '商品价格由供需、库存、成本和风险溢价共同决定；单一消息能否改变趋势，取决于它是否改变这些变量。',
+        '后续需要区分短期情绪冲击和实际供需变化，库存与产量数据是重要验证。',
+      ];
+    case 'market':
+      return [
+        '行情消息要结合成交量、资金流向和板块轮动理解，指数涨跌本身不说明驱动因素。',
+        '判断行情能否延续，通常要看领涨板块、成交额和外资/机构资金是否配合。',
+      ];
+    default:
+      return [
+        '理解这类事件需要区分已确认事实、市场预期和后续验证信号，避免只根据标题下结论。',
+        '后续官方表态、数据披露和市场价格反应，是判断事件影响能否持续的关键。',
+      ];
+  }
+}
+
+function splitSentences(text) {
+  return String(text || '')
+    .split(/(?<=[。！？!?])\s*|\n+|(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+export function buildEventBackground(
+  event = {},
+  impact = {},
+  what = '',
+  brief = null,
+  articleText = ''
+) {
+  const base = brief || buildEventBrief(event, impact);
+  const rawSummary = String(event.summaryZh || event.summary || '').trim();
+  const whatKey = normalizeForCompare(what);
+  const out = [];
+
+  const add = (sentence) => {
+    const value = String(sentence || '')
+      .replace(/^[。；，\s]+/, '')
+      .trim();
+    if (value.length < 8 || value.length > 180) return false;
+    const key = normalizeForCompare(value);
+    if (!key) return false;
+    if (whatKey && whatKey.includes(key)) return false;
+    if (what && similarText(what, value)) return false;
+    const overlaps = out.some((s) => {
+      const keyOf = normalizeForCompare(s);
+      return (
+        keyOf.includes(key) ||
+        key.includes(keyOf) ||
+        similarText(s, value)
+      );
+    });
+    if (overlaps) return false;
+    out.push(endSentence(value));
+    return true;
+  };
+
+  // 原文正文优先：先找带背景/因果标记的句子；没有标记时取正文前几句
+  const collect = (text, { limit = 2, allowLead = false } = {}) => {
+    const sentences = splitSentences(text);
+    let added = 0;
+    for (const sentence of sentences) {
+      if (added >= limit || out.length >= 3) return;
+      if (!BACKGROUND_MARKERS.test(sentence)) continue;
+      if (add(sentence)) added++;
+    }
+    if (added || !allowLead) return;
+    for (const sentence of sentences) {
+      if (added >= limit || out.length >= 3) return;
+      if (sentence.length < 30 || sentence.length > 180) continue;
+      if (add(sentence)) added++;
+    }
+  };
+
+  collect(articleText, { limit: 2, allowLead: true });
+  collect(rawSummary, { limit: 2 });
+
+  for (const sentence of premiseFor(base.type, event, impact)) {
+    if (out.length >= 3) break;
+    add(sentence);
+  }
+
+  return out;
 }
 
 const TYPE_BACKGROUNDS = {

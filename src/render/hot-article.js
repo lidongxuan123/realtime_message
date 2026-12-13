@@ -1,6 +1,12 @@
 import { C as BASE_C, esc, sectionTitle, card, row, pctSpan } from './helpers.js';
 import { ARTICLE_TEMPLATES, findArticleTemplate } from './hot-templates.js';
-import { buildEventBrief, buildEventCauses, buildLongWhat } from '../analysis/event-brief.js';
+import {
+  buildEventBackground,
+  buildEventBrief,
+  buildEventCauses,
+  buildLongWhat,
+  similarText,
+} from '../analysis/event-brief.js';
 
 let C = BASE_C;
 let TPL = ARTICLE_TEMPLATES[0];
@@ -114,27 +120,27 @@ export function renderHotArticle(data, template = ARTICLE_TEMPLATES[0], format =
   if (format === 'format-1') {
     sections = [
       sec('hot-hero', hero(data)),
-      sec('hot-what', whatSection(data, true)),
+      sec('hot-what', whatSection(data, true, format)),
       sec('hot-impact-overall', overallImpactSection(data)),
       sec('hot-footer', footerSection(data)),
     ];
   } else if (format === 'format-2') {
     sections = [
       sec('hot-hero', hero(data)),
-      sec('hot-what', whatSection(data)),
+      sec('hot-what', whatSection(data, false, format)),
       sec('hot-footer', footerSection(data)),
     ];
   } else if (format === 'format-3') {
     sections = [
       sec('hot-hero', hero(data)),
-      sec('hot-what', whatSection(data)),
+      sec('hot-what', whatSection(data, false, format)),
       sec('hot-reasons', reasonsSection(data)),
       sec('hot-footer', footerSection(data)),
     ];
   } else {
     sections = [
       sec('hot-hero', hero(data)),
-      sec('hot-what', whatSection(data)),
+      sec('hot-what', whatSection(data, false, format)),
       sec('hot-impact', impactSection(data)),
       sec('hot-watch', watchSection(data)),
     ];
@@ -231,7 +237,60 @@ function hero(data) {
 
 // ---------- 01 事情是什么 ----------
 
-function whatSection(data, long = false) {
+function contextFor(data, whatText, format) {
+  const event = data.event || {};
+  const impact = data.impact || {};
+  const stored = data.agentReview?.context || {};
+  const background = stored.background?.length
+    ? stored.background
+    : buildEventBackground(event, impact, whatText);
+  // format-3 已有独立的「发生的原因」板块，这里只补背景，避免重复
+  const causes =
+    format === 'format-3'
+      ? []
+      : stored.causes?.length
+        ? stored.causes
+        : buildEventCauses(event, impact, whatText);
+  return {
+    background,
+    causes: causes.filter(
+      (cause) => !background.some((sentence) => similarText(sentence, cause.text))
+    ),
+  };
+}
+
+function contextBlock(background, causes) {
+  const backgroundRows = (background || [])
+    .map(
+      (sentence) =>
+        `<div style="padding:3px 0;font-size:16px;color:${C.ink};line-height:1.7">` +
+        `<b style="color:${C.violet}">背景：</b>${esc(sentence)}</div>`
+    )
+    .join('');
+  const causeRows = (causes || [])
+    .map(
+      (reason, idx) =>
+        `<div style="padding:3px 0;font-size:16px;color:${C.ink};line-height:1.7">` +
+        `<b style="color:${C.amber}">原因 ${idx + 1}：</b>${esc(reason.text)}` +
+        (reason.inferred
+          ? `<span style="display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;` +
+            `background:${C.line};color:${C.violet};font-size:11px;font-weight:800;vertical-align:middle">推断</span>`
+          : '') +
+        '</div>'
+    )
+    .join('');
+  if (!backgroundRows && !causeRows) return '';
+  const heading = causeRows ? '背景与原因' : '事件背景';
+  return (
+    `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed ${C.line}">` +
+    `<div style="font-size:14px;font-weight:900;color:${C.violet};margin-bottom:4px">${heading}</div>` +
+    backgroundRows +
+    causeRows +
+    '</div>'
+  );
+}
+
+function whatSection(data, long = false, format = 'full') {
   const event = data.event || {};
   const impact = data.impact || {};
   const out = [
@@ -244,6 +303,7 @@ function whatSection(data, long = false) {
 
   const brief = buildEventBrief(event, impact);
   const whatText = long ? buildLongWhat(event, impact, brief) : brief.what;
+  const { background, causes } = contextFor(data, whatText, format);
   const supplements = data.agentReview?.supplements || [];
   const typeTag =
     `<span style="display:inline-block;margin-left:8px;padding:4px 10px;border-radius:999px;` +
@@ -273,6 +333,7 @@ function whatSection(data, long = false) {
           whatText
         )}</div>` +
         facts +
+        contextBlock(background, causes) +
         (supplements.length
           ? `<div style="margin-top:12px;padding-top:10px;border-top:1px dashed ${C.line}">` +
             `<div style="font-size:14px;font-weight:900;color:${C.violet};margin-bottom:4px">补充要点</div>` +
@@ -407,7 +468,8 @@ function reasonsSection(data) {
       variant: C.sectionVariant || 'badge',
     }),
   ];
-  const reasons = buildEventCauses(data.event, data.impact);
+  const brief = buildEventBrief(data.event, data.impact);
+  const reasons = buildEventCauses(data.event, data.impact, brief.what);
   const rows = reasons
     .map(
       (reason, idx) =>
