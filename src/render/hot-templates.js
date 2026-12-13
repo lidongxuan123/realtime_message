@@ -593,7 +593,7 @@ export function pickLead(templateId, avoid = '') {
 
 /** 正文内容结构：不同模板决定写哪几段 */
 export const FORMAT_TEMPLATES = [
-  { id: 'full', name: '完整版：事情 + 美股/A股影响 + 后续关注' },
+  { id: 'full', name: '完整版：事情 + 宏观影响与后续关注（仅宏观事件展开）' },
   { id: 'format-1', name: '模板1：事情是什么 + 整体影响（不区分美股/A股）' },
   { id: 'format-2', name: '模板2：只写发生了什么' },
   { id: 'format-3', name: '模板3：发生了什么 + 发生的原因' },

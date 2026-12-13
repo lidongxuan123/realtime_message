@@ -73,7 +73,9 @@ npm start
 | `npm run hot:quantum:toutiao` | `node scripts/hot-agent-toutiao.js --topic=抗量子加密对加密货币的影响` | 只生成并发布到今日头条 | 头条分发 |
 | `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟生成并发布到百家号 | 热点定时 |
 | `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台定时 |
+| `npm run cron:hot:toutiao` | `node scripts/cron-hot.js --toutiao` | 常驻，只发布到今日头条 | 单平台定时 |
 | `npm run cron:hot:all:bg` | `node cron-hot-daemon.js start --both` | 后台常驻，双平台发布 | 长期双平台 |
+| `npm run cron:hot:toutiao:bg` | `node cron-hot-daemon.js start --toutiao` | 后台常驻，只发今日头条 | 长期单平台 |
 | `npm run toutiao:login` | `node scripts/login-toutiao.js` | 登录今日头条 | 首次/登录失效 |
 | `npm run toutiao:hot` | `node scripts/publish-toutiao.js --hot` | 把最近热点发到今日头条 | 热点分发 |
 | `npm run fix:existing -- <文章ID>` | `node scripts/fix-existing.js` | 修改已发布文章并重新发布 | 修文 |
@@ -180,6 +182,9 @@ npm run cron:hot
 # 同时发布到百家号和今日头条
 npm run cron:hot:all
 
+# 只发布到今日头条
+npm run cron:hot:toutiao
+
 # 只跑一轮，跑完退出（适合手动补发 / 测试）
 npm run cron:hot -- --now
 
@@ -197,6 +202,9 @@ HOT_PUBLISH=false npm run cron:hot -- --now
 
 - `npm run cron:hot`：进程常驻，内部依次调用 `scripts/hot-build.js` 和 `scripts/hot-publish.js`；每轮完成后再等待 69 分钟进入下一轮，避免任务重叠。终端关闭进程就停止，长期运行请用 pm2。
 - `npm run cron:hot:all`：同上，但每轮在百家号之后继续发布到今日头条；头条默认带 `--no-wait`，不等待人工确认。任一平台失败不会阻塞另一个平台，本轮最终会以失败状态记录。
+- `npm run cron:hot:toutiao`：只发今日头条，不走百家号；失败重试、换热点和 agent 兜底只针对头条。后台常驻用 `npm run cron:hot:toutiao:bg`。
+- **失败自动换热点重试**：一轮内生成失败、内容校验不通过或发布失败时，不直接等下个周期，而是重新抓取热点、换一条新事件再生成并补发；只重发失败的平台（百家号已成功就只补头条），失败过的事件不会在本轮重复选中。默认最多尝试 3 次、每次间隔 30 秒，可用 `HOT_RETRY_ATTEMPTS` / `HOT_RETRY_DELAY_SECONDS` 调整（设 `HOT_RETRY_ATTEMPTS=1` 即关闭）。手工执行的 `hot:run` 使用同一套重试参数。
+- **agent 专题兜底**：主线重试全部失败后，从失败事件的标题里提取关键字（如公司名、主题词；`hot:run --keyword` 时优先用关键词），调用 `hot-agent-topic.js` 生成专题并补发，最多再试 `HOT_AGENT_ATTEMPTS` 次（默认 3，设 0 关闭）；无论成败都回到下一轮定时任务，不阻塞调度。关键词内容校验不通过（已阻止发布）的情况不做兜底。
 - `-- --now`：立即执行一轮，完成后退出，不会进入循环。发布失败时退出码为非 0，便于外部脚本判断。
 - `-- --no-initial`：启动后不立即跑，适合在指定时间窗口前预热进程。
 - `-- --check`：只打印 `intervalMinutes`、`timezone`、`publish`、`publishTargets`、`toutiaoNoWait` 等配置，不抓数据、不发布。
@@ -223,7 +231,7 @@ node cron-hot-daemon.js stop           # 停止（连同正在跑的子进程）
 node cron-hot-daemon.js restart        # 重启
 ```
 
-也可以走 npm：`npm run cron:hot:bg`、`npm run cron:hot:all:bg`（双平台）、`npm run cron:hot:status`、`npm run cron:hot:logs`、`npm run cron:hot:stop`。日志在 `output/cron-hot.out.log`；PID 记录在 `output/cron-hot.daemon.json`。电脑仍需关闭睡眠（保留关显示器），否则定时器会暂停。
+也可以走 npm：`npm run cron:hot:bg`、`npm run cron:hot:all:bg`（双平台）、`npm run cron:hot:toutiao:bg`（只发头条）、`npm run cron:hot:status`、`npm run cron:hot:logs`、`npm run cron:hot:stop`。日志在 `output/cron-hot.out.log`；PID 记录在 `output/cron-hot.daemon.json`。电脑仍需关闭睡眠（保留关显示器），否则定时器会暂停。
 
 完整的后台运行、休眠设置、开机自启和排查说明见 [cron-hot-background.md](cron-hot-background.md)。
 
@@ -274,6 +282,7 @@ npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 - `--draft` 只对百家号生效；与 `--both` 同用时，百家号存草稿、今日头条正常发布。
 - `--dry-run` 只生成不发布，优先级高于 `--toutiao` / `--both`。
 - 内容校验不通过时，会先按 agent 兜底重新生成，再统一分发到目标平台。
+- 生成或发布失败时自动换一条新热点重试（默认 3 次、间隔 30 秒），只补发失败的平台；`HOT_RETRY_ATTEMPTS=1` 可关闭。重试用尽后同样会走 agent 专题兜底（`HOT_AGENT_ATTEMPTS`，默认 3）。关键词内容校验不过时换热点无效，仍按原逻辑阻止发布。
 - `--both` 依次发布，单个平台失败不会阻塞另一个平台，最后以非 0 退出码提示部分失败。
 
 等价的两步命令：
@@ -304,11 +313,34 @@ npm run hot:publish
 
 - 中文正文直接使用；英文正文挑一段约 160–420 字符的关键段落机翻，失败则跳过。
 - 正文与事件无关（跳转首页、付费墙、403）或抓不到时，自动回退到标题/摘要 + 类型知识，不影响发布。
+- 希望"抓不到正文就换一条热点"时，设置 `HOT_REQUIRE_ARTICLE=true`：选中事件后正文不可用则排除该事件、换下一条，最多尝试 `HOT_ARTICLE_ATTEMPTS` 条（默认 3），仍找不到就按原逻辑回退发布。
 - 只做短摘录，不保存、不转载全文；抓取结果记录在 `data.json` 的 `article` 字段（`ok / mode / length / error`）。
 - 开关：
   - `HOT_ARTICLE_FETCH=false`：关闭原文抓取
   - `HOT_ARTICLE_TRANSLATE=false`：不翻译英文正文（只对中文源生效）
 - 已知抓取不到：新浪财经 7×24（前端渲染）、Nasdaq（403）等，会自动回退。
+
+### 大模型写作（可选）
+
+配置密钥后，`hot-build` 会在生成图片前调用大模型，按「资深财经博主」规范写一篇完整文章：
+
+- 3 个 15–25 字的爆款标题（第一个用作发布标题）、认知反转开篇、五层因果链（起始原因 → 作用机制 → 中间变量 → 行为变化 → 最终结果）、生活化比喻、可执行建议、互动引导；
+- 提示词强制"只用资料里的数字"，不允许编造行情和公司数据；
+- 生成结果写入本次输出目录的 `ai-article.json` / `ai-article.md`，并存入 `data.json` 的 `aiArticle`；
+- 发布时正文使用大模型内容（长图仍作为配图插入），不再被规则引擎的「描述过短」校验拦截；
+- 未配置密钥、调用失败或返回格式不合法时，自动回退到规则内容，不影响发布。`HOT_AI_WRITER=false` 可关闭。
+
+使用 Anthropic Messages 兼容接口，默认复用 Claude Code 同款环境变量（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL`），也可以在 `.env` 单独配置：
+
+```ini
+HOT_AI_WRITER=true
+HOT_LLM_BASE_URL=https://api.deepseek.com/anthropic
+HOT_LLM_MODEL=deepseek-flash
+HOT_LLM_API_KEY=            # 留空则读 ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY
+HOT_AI_TITLE=true           # false = 发布标题保留原「时间｜事件」格式
+```
+
+> 定时任务（后台进程）不会自动继承终端里的 `ANTHROPIC_*` 变量，长期运行请把 `HOT_LLM_API_KEY` 写进 `.env`。
 
 手工触发 agent 专题：
 
@@ -404,14 +436,14 @@ HOT_ARTICLE_TEMPLATE=graphite HOT_COVER_TEMPLATE=graphite npm run hot:build
 
 | 格式 ID | 内容 |
 | --- | --- |
-| `full` | 事情是什么 + 对美股影响 + 对A股影响 + 后续关注（原有完整版） |
+| `full` | 事情是什么；宏观/全局事件（美联储、CPI/PPI/GDP、战争、关税、原油黄金等）再展开美股/A股影响 + 后续关注，公司回购等个体事件只生成「事情是什么」 |
 | `format-1` | 模板1：事情是什么 + 整体影响（不区分美股/A股） |
 | `format-2` | 模板2：只写发生了什么 |
 | `format-3` | 模板3：发生了什么 + 发生的原因 |
 
 `format-1` 的「发生了什么」会扩展到约 180–280 字，补充事件主体、关键数字、市场反应和背景信息；`format-3` 会优先从标题/摘要里提取「由于 / 因为 / 受……影响 / 原因是……」等因果句，提取不到时用主题映射补充，并标注「推断」。
 
-标题会跟着结构变化：完整版「对美股与A股影响」、模板1「事情与整体影响」、模板2「发生了什么」、模板3「发生了什么、为什么」。
+标题会跟着结构变化：完整版在宏观事件下是「对美股与A股影响」、其它事件是「发生了什么」；模板1「事情与整体影响」、模板2「发生了什么」、模板3「发生了什么、为什么」。
 
 指定内容结构：
 
@@ -482,13 +514,15 @@ npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 | `npm run hot:quantum:toutiao` | agent 生成 + `publish-toutiao.js --hot` | 固定主题发今日头条 | 头条分发 |
 | `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 69 分钟自动生成并发布到百家号 | 长期运营 |
 | `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台运营 |
+| `npm run cron:hot:toutiao` | `node scripts/cron-hot.js --toutiao` | 常驻，只发布今日头条 | 单平台运营 |
+| `npm run cron:hot:toutiao:bg` | `node cron-hot-daemon.js start --toutiao` | 后台常驻，只发今日头条 | 长期单平台 |
 | `npm run cron:hot -- --now` | 同上，跑一轮后退出 | 立即执行一次 | 测试 |
 | `npm run cron:hot -- --check` | 同上，只打印配置 | 查看间隔和发布开关 | 排查配置 |
 
 ### 流程与输出
 
 - **数据源**：国内东方财富（3 个快讯源）、新浪财经 7×24、新浪财经滚动、中新网财经、界面新闻；海外 CNBC（Top / Markets / Economy / World / Oil / Asia / Tech / Politics）、MarketWatch、WSJ Markets / World、Nasdaq、OilPrice、NPR Business、Seeking Alpha、FXStreet、Mining.com、Fortune、Politico Economy，以及美联储、欧洲央行、日本央行、美国能源信息署（EIA）、美国证监会（SEC）等官方公开源；加密 Cointelegraph、Decrypt、The Block、Blockworks；量子 The Quantum Insider、Quantum Computing Report；科技 TechCrunch、Ars Technica、The Verge。同一事件被中外来源同时报道时会合并去重。
-- **选事件**：先按来源权重、时效、关键词、涨跌词综合打分，再优先从命中「经济、美股、A股、战争、石油、能源、黄金、量子、加密、期货、中东局势、巴以冲突、台海/南海、中美关系、半导体、OPEC+、页岩油、天然气、央行购金、去美元化、北向资金、注册制、中概股、点阵图、缩表、财报季、量子比特、比特币ETF、DeFi、RWA、股指期货、存款准备金率、财政政策、新质生产力、光伏/储能/氢能」等主线的新闻里挑**最热的一条**；同一事件默认 24 小时内不重复发布或存草稿（`HOT_DEDUPE_HOURS`），已用过则自动顺延到下一条未使用的热点；只生成、不发布时，同一事件默认 6 小时内也不会重复选中（`HOT_GENERATED_DEDUPE_HOURS`），避免反复预览到同一条。
+- **选事件**：先按来源权重、时效、关键词、涨跌词综合打分，再优先从命中「经济、美股、A股、战争、石油、能源、黄金、量子、加密、期货、中东局势、巴以冲突、台海/南海、中美关系、半导体、OPEC+、页岩油、天然气、央行购金、去美元化、北向资金、注册制、中概股、点阵图、缩表、财报季、量子比特、比特币ETF、DeFi、RWA、股指期货、存款准备金率、财政政策、新质生产力、光伏/储能/氢能」等主线的新闻里挑**最热的一条**；同一事件默认 24 小时内不重复发布或存草稿（`HOT_DEDUPE_HOURS`），相同或相似主题（不同来源、不同措辞报道同一件事）默认至少间隔 8 小时（`HOT_SIMILAR_DEDUPE_HOURS`），已用过则自动顺延到下一条未使用的热点；只生成、不发布时，同一事件默认 6 小时内也不会重复选中（`HOT_GENERATED_DEDUPE_HOURS`），避免反复预览到同一条。
 - **热点词汇**：每个板块都扩充了细分词，例如战争下的中东局势/红海航运/台海/军工产业链，石油下的 OPEC+/页岩油/战略储备，黄金下的央行购金/实际利率/金银比，A股下的板块轮动/沪深港通/注册制，美股下的 FAANG/AI概念股/点阵图/期权市场，量子下的量子比特/量子纠错/后量子密码，加密下的减半/DeFi/RWA/NFT，期货下的股指期货/套期保值/基差，经济下的存款准备金率/公开市场操作/新质生产力。过于宽泛的词（如「硬件」「软件」「算法」「政策」「交易量」）不单独收录，改用「量子硬件」「量子算法」这类限定词，避免误判。
 - **正文结构**：只写这一条热点，固定三部分——**事情是什么**（根据事件类型自动生成：公司/人物、宏观数据、地缘局势、政策监管、大宗商品、市场行情，分别展示事件经过、涉及主体、关键数字、市场反应等字段）、**会产生哪些影响**（对美股、对A股分别给出利好板块/利空板块及传导逻辑、推演逻辑；只保留与事件相关的原油/黄金价格）、**后续还应该关注哪些方面**（验证清单与分析置信度）。长图文末和百家号发布正文会固定带上 `#股票投资# #实时国际消息#` 话题。
 - **封面**：热点事件标题 + 北京时间 + 对美股/A股方向（1200×900），英文事件自动翻译成中文；10 套封面版式每次随机选择。
@@ -507,10 +541,20 @@ npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 HOT_INTERVAL_MINUTES=69   # 1.15 小时 = 69 分钟
 HOT_RUN_ON_START=true     # 启动时先跑一轮
 HOT_PUBLISH=true          # false = 只生成不发布
-HOT_DEDUPE_HOURS=24       # 已发布/草稿事件的去重窗口
+HOT_RETRY_ATTEMPTS=3      # 失败后换新热点重试的最多尝试次数（含首次）
+HOT_RETRY_DELAY_SECONDS=30  # 每次重试前等待秒数
+HOT_AGENT_ATTEMPTS=3      # 主线失败后 agent 专题兜底次数
+HOT_DEDUPE_HOURS=24       # 已发布/草稿事件的去重窗口（精确同一事件）
+HOT_SIMILAR_DEDUPE_HOURS=8  # 相同/相似热点至少间隔多少小时（默认 8）
 HOT_GENERATED_DEDUPE_HOURS=6  # 只生成不发布时的去重窗口
 HOT_TOUTIAO_NO_WAIT=true  # 定时发头条时不等待人工确认
 HOT_TRANSLATE=true        # 英文标题自动翻译，失败回退原文
+HOT_ARTICLE_FETCH=true    # 抓原文正文补充背景
+HOT_REQUIRE_ARTICLE=false # true = 抓不到正文就换一条热点
+HOT_ARTICLE_ATTEMPTS=3    # 换热点找正文最多尝试几条
+HOT_AI_WRITER=true        # 大模型写作（有密钥即启用，失败回退规则内容）
+HOT_LLM_MODEL=deepseek-flash  # 模型名；密钥见 HOT_LLM_API_KEY / ANTHROPIC_AUTH_TOKEN
+HOT_AI_TITLE=true         # 用大模型第一个标题作为发布标题
 HOT_KEEP_DIRS=72          # 保留最近多少个热点输出目录
 ```
 
@@ -782,7 +826,7 @@ scripts/           login / generate / publish / hot-build / hot-publish / cron-h
 
 **定时没触发**：确认 `CRON_ENABLED=true`、服务器时区为 `Asia/Shanghai`，且进程一直存活。
 
-**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认每 69 分钟（1.15 小时）一轮；同一事件默认 24 小时内不重复发布，若已发过会自动选下一条未使用的热点。只运行 `hot:build` 或 `HOT_PUBLISH=false` 预览时，过去 6 小时生成过的事件也会跳过，不会每次都是同一条。可用 `HOT_INTERVAL_MINUTES`、`HOT_DEDUPE_HOURS`、`HOT_GENERATED_DEDUPE_HOURS` 调整。
+**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认每 69 分钟（1.15 小时）一轮；同一事件默认 24 小时内不重复发布，相同或相似热点默认至少间隔 8 小时，若已发过会自动选下一条未使用的热点。只运行 `hot:build` 或 `HOT_PUBLISH=false` 预览时，过去 6 小时生成过的事件也会跳过，不会每次都是同一条。可用 `HOT_INTERVAL_MINUTES`、`HOT_DEDUPE_HOURS`、`HOT_SIMILAR_DEDUPE_HOURS`、`HOT_GENERATED_DEDUPE_HOURS` 调整。
 
 **热点速递只想生成不想发**：把 `.env` 的 `HOT_PUBLISH` 设为 `false`，或运行 `npm run hot:build`；`npm run cron:hot -- --now` 可立即跑一轮。
 

@@ -8,10 +8,12 @@ import { collectAShare } from '../src/collectors/ashare.js';
 import { collectFutures } from '../src/collectors/futures.js';
 import { fetchArticleBody } from '../src/collectors/article-body.js';
 import { analyzeImpact } from '../src/analysis/impact.js';
+import { aiArticleToMarkdown, aiWriterEnabled, generateAiArticle } from '../src/analysis/ai-writer.js';
 import { similarText } from '../src/analysis/event-brief.js';
+import { findRecentDuplicate, similarDedupeHours } from '../src/lib/hot-dedupe.js';
 import { reviewContent } from '../src/analysis/agent-review.js';
 import { translateTitles } from '../src/lib/translate.js';
-import { renderHotArticle, renderHotTitle } from '../src/render/hot-article.js';
+import { hotImageSections, renderHotArticle, renderHotTitle } from '../src/render/hot-article.js';
 import { renderHotCover } from '../src/render/hot-cover.js';
 import {
   ARTICLE_TEMPLATES,
@@ -70,20 +72,21 @@ function generatedDedupeHours() {
   return Number.isFinite(value) && value > 0 ? value : 6;
 }
 
-function recentlyUsed(event, history, hours = dedupeHours()) {
-  const cutoff = Date.now() - hours * 3600000;
-  return history.some((entry) => {
-    const when = Date.parse(
-      entry?.publishedAt || entry?.draftedAt || entry?.selectedAt || entry?.createdAt
-    );
-    return entry?.key === event.key && Number.isFinite(when) && when >= cutoff;
-  });
-}
-
 function isEventUsed(event, publishedHistory, generatedHistory) {
+  const usedIn = (history, sameKeyHours, similarHours) =>
+    Boolean(
+      findRecentDuplicate({
+        key: event.key,
+        titles: [event.title, event.titleZh],
+        history,
+        sameKeyHours,
+        similarHours,
+      })
+    );
+  // 已发布/草稿按 8 小时相似窗口；只是预览生成时沿用原来的 6 小时轮换窗口
   return (
-    recentlyUsed(event, publishedHistory, dedupeHours()) ||
-    recentlyUsed(event, generatedHistory, generatedDedupeHours())
+    usedIn(publishedHistory, dedupeHours(), similarDedupeHours()) ||
+    usedIn(generatedHistory, generatedDedupeHours(), generatedDedupeHours())
   );
 }
 
@@ -198,11 +201,35 @@ function exactRegex(keyword) {
   return buildRegex(EXACT_ALIASES, keyword);
 }
 
-async function selectEvent(news, history, keyword = '', generatedHistory = []) {
-  const candidates = (news.ranked || []).filter((item) => Date.now() - item.ts <= 24 * 3600000);
+async function selectEvent(
+  news,
+  history,
+  keyword = '',
+  generatedHistory = [],
+  excluded = new Set(),
+  forcedKey = ''
+) {
+  // 指定事件：用于「重新生成当前热点」，跳过去重和轮换
+  if (forcedKey) {
+    const forced = (news.ranked || []).find((item) => item.key === forcedKey);
+    if (forced) {
+      return { event: forced, repeat: false, priorityFallback: false, focusKeyword: '' };
+    }
+    console.warn(`[hot-build] 没有找到事件 ${forcedKey}，改回正常选择`);
+  }
+
+  let candidates = (news.ranked || []).filter((item) => Date.now() - item.ts <= 24 * 3600000);
   if (!candidates.length) {
     throw new Error('没有抓取到可用的热点事件（检查网络或数据源）');
   }
+
+  // 排除重试前刚失败的事件；如果排除后没有候选，就退回原列表，避免无热点可选
+  const withoutExcluded = (list) => {
+    if (!excluded.size) return list;
+    const remaining = list.filter((item) => !excluded.has(item.key));
+    return remaining.length ? remaining : list;
+  };
+  candidates = withoutExcluded(candidates);
 
   const used = (item) => isEventUsed(item, history, generatedHistory);
 
@@ -210,10 +237,10 @@ async function selectEvent(news, history, keyword = '', generatedHistory = []) {
   if (keyword) {
     const focus = keywordRegex(keyword);
     const exact = exactRegex(keyword);
-    const exactMatches = candidates.filter((item) => exact.test(item.title));
+    const exactMatches = withoutExcluded(candidates.filter((item) => exact.test(item.title)));
     const focused = exactMatches.length
       ? exactMatches
-      : candidates.filter((item) => focus.test(item.title));
+      : withoutExcluded(candidates.filter((item) => focus.test(item.title)));
     if (!focused.length) {
       throw new Error(`没有找到与「${keyword}」相关的热点事件（检查数据源或换个关键词）`);
     }
@@ -227,7 +254,7 @@ async function selectEvent(news, history, keyword = '', generatedHistory = []) {
   }
 
   // 只从命中优先关键词（经济/美股/A股/战争/石油/七巨头/黄仁勋/美联储/CPI/PPI/加息等）的新闻里选
-  const priority = candidates.filter((item) => PRIORITY_RE.test(item.title));
+  const priority = withoutExcluded(candidates.filter((item) => PRIORITY_RE.test(item.title)));
   const pool = priority.length ? priority : candidates;
   const fresh = pool.find((item) => !used(item));
   return {
@@ -338,6 +365,46 @@ function cliValue(prefix) {
   return inline ? inline.slice(prefix.length).trim() : '';
 }
 
+// 原文正文抓不到时是否换一条热点（默认关闭，保持原有回退逻辑）
+function requireArticleBody() {
+  const value = String(process.env.HOT_REQUIRE_ARTICLE || '').toLowerCase();
+  return value === 'true' || value === '1' || value === 'yes';
+}
+
+// 找不到可抓正文的事件时，最多换几条热点再放弃
+function articleAttempts() {
+  const value = Number(process.env.HOT_ARTICLE_ATTEMPTS || 3);
+  return Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), 10) : 3;
+}
+
+function fetchEventArticle(event) {
+  if (process.env.HOT_ARTICLE_FETCH === 'false') {
+    return Promise.resolve({
+      ok: false,
+      disabled: true,
+      url: event.url || '',
+      error: 'HOT_ARTICLE_FETCH=false',
+    });
+  }
+  return fetchArticleBody(event.url, { timeout: 10000, maxChars: 8000 });
+}
+
+// 失败重试时排除刚用过的事件，强制换一条新热点
+function excludedEventKeys() {
+  const argv = process.argv.slice(2);
+  const keys = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--exclude-key=')) {
+      keys.push(arg.slice('--exclude-key='.length));
+    } else if (arg === '--exclude-key' && argv[i + 1]) {
+      keys.push(argv[++i]);
+    }
+  }
+  const envKeys = String(process.env.HOT_EXCLUDE_KEYS || '').split(',');
+  return new Set([...keys, ...envKeys].map((key) => key.trim()).filter(Boolean));
+}
+
 async function pickTemplates() {
   let state = {};
   try {
@@ -378,35 +445,6 @@ async function pickTemplates() {
     .catch(() => {});
 
   return { article, cover, format, lead };
-}
-
-function sectionsFor(format) {
-  const map = {
-    'format-1': [
-      ['00-hero', '#hot-hero'],
-      ['01-what', '#hot-what'],
-      ['02-impact-overall', '#hot-impact-overall'],
-      ['03-footer', '#hot-footer'],
-    ],
-    'format-2': [
-      ['00-hero', '#hot-hero'],
-      ['01-what', '#hot-what'],
-      ['02-footer', '#hot-footer'],
-    ],
-    'format-3': [
-      ['00-hero', '#hot-hero'],
-      ['01-what', '#hot-what'],
-      ['02-reasons', '#hot-reasons'],
-      ['03-footer', '#hot-footer'],
-    ],
-    full: [
-      ['00-hero', '#hot-hero'],
-      ['01-what', '#hot-what'],
-      ['02-impact', '#hot-impact'],
-      ['03-watch', '#hot-watch'],
-    ],
-  };
-  return map[format] || map.full;
 }
 
 async function cleanupOldDirs(keep, currentDir) {
@@ -509,22 +547,42 @@ async function main() {
   data.errors.push(...(newsResult.errors || []));
 
   const history = [...published, ...drafted];
-  const { event, repeat, priorityFallback, focusKeyword: selectedKeyword } = await selectEvent(
-    newsResult,
-    history,
-    focusKeyword(),
-    generated
-  );
+  const focus = focusKeyword();
+  const excluded = excludedEventKeys();
 
-  // 翻译展示层标题与事件摘要（仅英文，失败回退原文）；同时抓取原文正文
-  const articleTask =
-    process.env.HOT_ARTICLE_FETCH === 'false'
-      ? Promise.resolve({ ok: false, url: event.url || '', error: 'HOT_ARTICLE_FETCH=false' })
-      : fetchArticleBody(event.url, { timeout: 10000, maxChars: 8000 });
-  const [translate, articleFetch] = await Promise.all([
-    translateTitles(collectTexts(event)),
-    articleTask,
-  ]);
+  // --latest-event：重新生成当前（上一次）热点；也可以 --event-key=<key> 指定
+  let forcedKey = cliValue('--event-key=');
+  if (!forcedKey && process.argv.includes('--latest-event')) {
+    try {
+      const latest = JSON.parse(await fs.readFile(LATEST_FILE, 'utf8'));
+      forcedKey = String(latest?.eventKey || '').trim();
+    } catch {
+      /* 没有历史时按正常流程选择 */
+    }
+  }
+  if (forcedKey) console.log(`[hot-build] 指定事件：${forcedKey}`);
+  const requireArticle = requireArticleBody();
+  const tries = requireArticle ? articleAttempts() : 1;
+
+  // 选中事件后抓原文正文；开启 HOT_REQUIRE_ARTICLE 时，抓不到就换下一条热点
+  let selection;
+  let articleFetch;
+  for (let i = 0; i < tries; i++) {
+    selection = await selectEvent(newsResult, history, focus, generated, excluded, forcedKey);
+    articleFetch = await fetchEventArticle(selection.event);
+    const noMoreCandidates = excluded.has(selection.event.key);
+    if (!requireArticle || articleFetch.ok || articleFetch.disabled || noMoreCandidates) break;
+    excluded.add(selection.event.key);
+    if (i < tries - 1) {
+      console.log(
+        `[hot-build] 原文正文不可用（${articleFetch.error || '未知原因'}），换下一条热点重试…`
+      );
+    }
+  }
+  const { event, repeat, priorityFallback, focusKeyword: selectedKeyword } = selection;
+
+  // 翻译展示层标题与事件摘要（仅英文，失败回退原文）
+  const translate = await translateTitles(collectTexts(event));
   applyTranslations(event, translate);
   ensureChineseTitle(event);
 
@@ -553,6 +611,17 @@ async function main() {
     sample: articleContext.text ? articleContext.text.slice(0, 300) : '',
   };
 
+  // 大模型写作：按「爆款标题 + 五层因果链 + 可执行建议」生成，失败自动回退规则内容
+  if (aiWriterEnabled()) {
+    try {
+      data.aiArticle = await generateAiArticle(data, { articleText: articleContext.text });
+      console.log(`[hot-build] 大模型写作完成（${data.aiArticle.model || '未知模型'}）`);
+    } catch (err) {
+      data.aiArticle = { ok: false, error: err?.message || String(err) };
+      console.warn(`[hot-build] 大模型写作失败，回退规则内容：${err?.message || err}`);
+    }
+  }
+
   const templates = await pickTemplates();
   data.agentReview = reviewContent(
     data,
@@ -561,6 +630,10 @@ async function main() {
     articleContext.text
   );
   data.title = renderHotTitle(data, templates.format.id);
+  // 头条/百家号用大模型给的第一个爆款标题；封面仍用事件标题
+  if (data.aiArticle?.ok && process.env.HOT_AI_TITLE !== 'false' && data.aiArticle.titles?.[0]) {
+    data.title = data.aiArticle.titles[0];
+  }
   data.templates = {
     article: templates.article.id,
     articleName: templates.article.name,
@@ -589,12 +662,26 @@ async function main() {
     fs.writeFile(path.join(dir, 'title.txt'), data.title, 'utf8'),
     fs.writeFile(path.join(dir, 'article.html'), article, 'utf8'),
     fs.writeFile(path.join(dir, 'page.html'), pageHtml, 'utf8'),
+    ...(data.aiArticle?.ok
+      ? [
+          fs.writeFile(
+            path.join(dir, 'ai-article.json'),
+            JSON.stringify(data.aiArticle, null, 2),
+            'utf8'
+          ),
+          fs.writeFile(
+            path.join(dir, 'ai-article.md'),
+            aiArticleToMarkdown(data.aiArticle),
+            'utf8'
+          ),
+        ]
+      : []),
   ]);
 
   const coverPath = path.join(dir, 'cover.png');
   await renderHotCover(data, coverPath, templates.cover);
 
-  const files = await sliceImages(article, dir, sectionsFor(templates.format.id));
+  const files = await sliceImages(article, dir, hotImageSections(data, templates.format.id));
   const manifest = {
     dateKey: data.dateKey,
     generatedAt: data.generatedAt,
@@ -634,6 +721,7 @@ async function main() {
   await saveGeneratedHistory({
     key: event.key,
     eventTitle: event.titleZh || event.title,
+    sourceTitle: event.title,
     title: data.title,
     dir,
     selectedAt: new Date().toISOString(),

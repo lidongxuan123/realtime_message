@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { findRecentDuplicate, dedupeHours, similarDedupeHours } from '../src/lib/hot-dedupe.js';
 
 const PROFILE = '.toutiao-profile';
 const PUBLISH_URL =
@@ -43,6 +44,7 @@ async function loadReport() {
     cover: path.join(dir, 'cover.png'),
     data,
     dir,
+    latest,
   };
 }
 
@@ -133,10 +135,84 @@ async function dumpEditor(page) {
   return dump;
 }
 
+const HOT_PUBLISHED_FILE = path.join(ROOT, 'output', 'hot-published.json');
+
+async function loadHistory() {
+  try {
+    const list = JSON.parse(await fs.readFile(HOT_PUBLISHED_FILE, 'utf8'));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function reportTitles(report) {
+  return [
+    report.latest?.eventTitle,
+    report.data?.event?.titleZh,
+    report.data?.event?.title,
+  ].filter(Boolean);
+}
+
+// 头条和百家号各自独立去重：同一篇内容可以同时发两个平台，但同一平台不重复发相同/相似热点
+async function findHotDuplicate(report) {
+  return findRecentDuplicate({
+    key: String(report.latest?.eventKey || '').trim(),
+    titles: reportTitles(report),
+    history: await loadHistory(),
+    sameKeyHours: dedupeHours(),
+    similarHours: similarDedupeHours(),
+    platform: 'toutiao',
+    excludeDir: report.dir,
+  });
+}
+
+async function recordHotPublished(report) {
+  const history = await loadHistory();
+  if (history.some((entry) => entry?.platform === 'toutiao' && entry?.dir === report.dir)) {
+    return;
+  }
+  history.push({
+    key: String(report.latest?.eventKey || '').trim(),
+    eventTitle: report.latest?.eventTitle || '',
+    sourceTitle: report.data?.event?.title || '',
+    title: report.title,
+    dir: report.dir,
+    platform: 'toutiao',
+    publishedAt: new Date().toISOString(),
+  });
+  await fs.mkdir(path.join(ROOT, 'output'), { recursive: true });
+  await fs.writeFile(HOT_PUBLISHED_FILE, JSON.stringify(history.slice(-300), null, 2), 'utf8');
+}
+
 async function main() {
   const report = await loadReport();
   console.log('准备发布到今日头条：', report.title);
   console.log('图片数量：', report.images.length);
+
+  if (useHot && !process.argv.includes('--force')) {
+    const duplicate = await findHotDuplicate(report);
+    if (duplicate) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            skipped: true,
+            reason:
+              duplicate.reason === 'same'
+                ? `${dedupeHours()} 小时内已发布过同一热点`
+                : `${similarDedupeHours()} 小时内已发布过相似热点`,
+            event: report.latest?.eventTitle || '',
+            previous: duplicate.entry,
+            dir: report.dir,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+  }
 
   const context = await chromium.launchPersistentContext(PROFILE, {
     headless: false,
@@ -388,6 +464,13 @@ async function main() {
 
     const pageText = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')).catch(() => '');
     const success = /发布成功|审核中|已发布/.test(pageText);
+
+    // 记录头条发布历史，供后续轮次判断相同/相似热点
+    if (success && useHot) {
+      await recordHotPublished(report).catch((err) =>
+        console.warn('记录头条发布历史失败：', err.message)
+      );
+    }
 
     if (!success && !noWait) {
       console.log('');

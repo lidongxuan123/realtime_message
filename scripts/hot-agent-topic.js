@@ -3,7 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { config } from '../src/config.js';
 import { nowBJ, displayDate } from '../src/lib/time.js';
-import { renderHotArticle, renderHotTitle } from '../src/render/hot-article.js';
+import { hotImageSections, renderHotArticle, renderHotTitle } from '../src/render/hot-article.js';
 import { renderHotCover } from '../src/render/hot-cover.js';
 import {
   ARTICLE_TEMPLATES,
@@ -16,6 +16,8 @@ import {
 } from '../src/render/hot-templates.js';
 import { publishImageArticle } from '../src/publish/image-article.js';
 import { analyzeImpact } from '../src/analysis/impact.js';
+import { aiArticleToMarkdown, aiWriterEnabled, generateAiArticle } from '../src/analysis/ai-writer.js';
+import { findRecentDuplicate, dedupeHours, similarDedupeHours } from '../src/lib/hot-dedupe.js';
 
 /**
  * Agent 专题生成：当新闻流里没有匹配事件，或事件内容与主题不符时，
@@ -87,32 +89,6 @@ const PRESETS = {
       '主题受益方向集中在量子计算、网络安全、密码安全和数字货币，但多数标的仍偏概念，需结合订单和政策验证。',
     ],
   },
-};
-
-const SECTION_MAP = {
-  'format-1': [
-    ['00-hero', '#hot-hero'],
-    ['01-what', '#hot-what'],
-    ['02-impact-overall', '#hot-impact-overall'],
-    ['03-footer', '#hot-footer'],
-  ],
-  'format-2': [
-    ['00-hero', '#hot-hero'],
-    ['01-what', '#hot-what'],
-    ['02-footer', '#hot-footer'],
-  ],
-  'format-3': [
-    ['00-hero', '#hot-hero'],
-    ['01-what', '#hot-what'],
-    ['02-reasons', '#hot-reasons'],
-    ['03-footer', '#hot-footer'],
-  ],
-  full: [
-    ['00-hero', '#hot-hero'],
-    ['01-what', '#hot-what'],
-    ['02-impact', '#hot-impact'],
-    ['03-watch', '#hot-watch'],
-  ],
 };
 
 function detectTopicType(topic) {
@@ -304,6 +280,22 @@ async function main() {
   };
   data.title = renderHotTitle(data, format.id);
 
+  // 与 cron:hot 相同：优先生成大模型正文（爆款标题 + 因果链 + 可执行建议），
+  // 这样 agent 专题和定时任务产出的内容结构一致；失败再回退到规则内容
+  if (aiWriterEnabled()) {
+    try {
+      data.aiArticle = await generateAiArticle(data, { articleText: preset.summary });
+      console.log(`[hot:agent] 大模型写作完成（${data.aiArticle.model || '未知模型'}）`);
+    } catch (err) {
+      data.aiArticle = { ok: false, error: err?.message || String(err) };
+      console.warn(`[hot:agent] 大模型写作失败，回退规则内容：${err?.message || err}`);
+    }
+  }
+  // 与 cron:hot 一致：头条/百家号用大模型给的第一个爆款标题
+  if (data.aiArticle?.ok && process.env.HOT_AI_TITLE !== 'false' && data.aiArticle.titles?.[0]) {
+    data.title = data.aiArticle.titles[0];
+  }
+
   await fs.mkdir(dir, { recursive: true });
   const article = renderHotArticle(data, articleTemplate, format.id);
 
@@ -321,13 +313,26 @@ async function main() {
     fs.writeFile(path.join(dir, 'title.txt'), data.title, 'utf8'),
     fs.writeFile(path.join(dir, 'article.html'), article, 'utf8'),
     fs.writeFile(path.join(dir, 'page.html'), pageHtml, 'utf8'),
+    ...(data.aiArticle?.ok
+      ? [
+          fs.writeFile(
+            path.join(dir, 'ai-article.json'),
+            JSON.stringify(data.aiArticle, null, 2),
+            'utf8'
+          ),
+          fs.writeFile(
+            path.join(dir, 'ai-article.md'),
+            aiArticleToMarkdown(data.aiArticle),
+            'utf8'
+          ),
+        ]
+      : []),
   ]);
 
   const coverPath = path.join(dir, 'cover.png');
   await renderHotCover(data, coverPath, coverTemplate);
 
-  const sections = SECTION_MAP[format.id] || SECTION_MAP.full;
-  const files = await sliceImages(article, dir, sections);
+  const files = await sliceImages(article, dir, hotImageSections(data, format.id));
 
   const manifest = {
     dateKey: data.dateKey,
@@ -385,11 +390,69 @@ async function main() {
     return;
   }
 
-  const introHtml =
-    `<p>🕒 ${escapeHtml(timeLabel)} · 热点速递</p>` +
-    `<p>${escapeHtml(preset.title)}</p>` +
-    `<p>${escapeHtml(data.introLead)}</p>` +
-    '<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>';
+  // 专题重复度高：同一/相似主题在窗口期内不再发百家号
+  if (!draft && !args.includes('--force')) {
+    const historyFile = path.join(config.outputDir, 'hot-published.json');
+    let history = [];
+    try {
+      history = JSON.parse(await fs.readFile(historyFile, 'utf8'));
+    } catch {
+      history = [];
+    }
+    const duplicate = findRecentDuplicate({
+      key: `agent:${preset.title}`,
+      titles: [preset.title],
+      history,
+      sameKeyHours: dedupeHours(),
+      similarHours: similarDedupeHours(),
+      platform: 'baijiahao',
+    });
+    if (duplicate) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            skipped: true,
+            reason:
+              duplicate.reason === 'same'
+                ? `${dedupeHours()} 小时内已发布过同一专题`
+                : `${similarDedupeHours()} 小时内已发布过相似热点`,
+            event: preset.title,
+            previous: duplicate.entry,
+            dir,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+  }
+
+  // 正文引导与 cron:hot 的发布流程保持一致：有大模型正文时按开篇/段落/结尾铺开
+  let introHtml;
+  if (data.aiArticle?.ok) {
+    const ai = data.aiArticle;
+    const parts = [
+      `<p>🕒 ${escapeHtml(timeLabel)} · 热点速递</p>`,
+      `<p>${escapeHtml(preset.title)}</p>`,
+    ];
+    if (ai.opening) parts.push(`<p>${escapeHtml(ai.opening)}</p>`);
+    for (const section of ai.sections || []) {
+      parts.push(`<h3>${escapeHtml(section.label)}</h3>`);
+      parts.push(`<p>${escapeHtml(section.text)}</p>`);
+    }
+    if (ai.ending) parts.push(`<p>${escapeHtml(ai.ending)}</p>`);
+    if (ai.interaction) parts.push(`<p>${escapeHtml(ai.interaction)}</p>`);
+    parts.push('<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>');
+    introHtml = parts.join('');
+  } else {
+    introHtml =
+      `<p>🕒 ${escapeHtml(timeLabel)} · 热点速递</p>` +
+      `<p>${escapeHtml(preset.title)}</p>` +
+      `<p>${escapeHtml(data.introLead)}</p>` +
+      '<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>';
+  }
 
   const footerHtml =
     '<p style="color:#7c3aed;font-size:12px;font-weight:700">#股票投资# #实时国际消息#</p>' +
@@ -420,6 +483,7 @@ async function main() {
       eventTitle: preset.title,
       title: data.title,
       dir,
+      platform: 'baijiahao',
       publishedAt: new Date().toISOString(),
       articleId: result.article?.id || null,
       status: result.article?.status ?? null,

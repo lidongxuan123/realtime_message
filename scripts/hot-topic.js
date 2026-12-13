@@ -1,6 +1,13 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  AGENT_ATTEMPTS,
+  RETRY_ATTEMPTS,
+  RETRY_DELAY_MS,
+  sleep,
+  topicCandidates,
+} from '../src/lib/hot-retry.js';
 
 /**
  * 组合命令：按关键词生成热点内容，然后发布（或存草稿）。
@@ -121,6 +128,25 @@ async function checkLatest(keyword) {
   );
   const data = JSON.parse(await fs.readFile(path.join(latest.dir, 'data.json'), 'utf8'));
 
+  // 大模型正文优先：用它校验关键词覆盖
+  if (data.aiArticle?.ok) {
+    const ai = data.aiArticle;
+    const text = [
+      ...(ai.titles || []),
+      ai.opening,
+      ...(ai.sections || []).map((section) => `${section.label} ${section.text}`),
+      ai.ending,
+      ai.interaction,
+    ]
+      .join(' ')
+      .toLowerCase();
+    const sides = keywordSides(keyword);
+    const missing = sides.filter(
+      (side) => !termsFor(side).some((term) => text.includes(term.toLowerCase()))
+    );
+    return { ok: missing.length === 0, missing, sides };
+  }
+
   if (data.agentReview) {
     return {
       ok: data.agentReview.ok !== false,
@@ -190,14 +216,51 @@ function runStep(script, stepArgs) {
   });
 }
 
+async function latestEvent() {
+  try {
+    const latest = JSON.parse(
+      await fs.readFile(path.join(ROOT, 'output', 'latest-hot.json'), 'utf8')
+    );
+    return {
+      key: String(latest?.eventKey || '').trim(),
+      title: String(latest?.eventTitle || latest?.title || '').trim(),
+    };
+  } catch {
+    return { key: '', title: '' };
+  }
+}
+
+function buildFormat() {
+  const inline = build.find((arg) => arg.startsWith('--format='));
+  if (inline) return inline.slice('--format='.length).trim() || 'format-1';
+  const index = build.indexOf('--format');
+  if (index >= 0 && build[index + 1]) return String(build[index + 1]).trim();
+  return String(process.env.HOT_FORMAT || 'format-1').trim() || 'format-1';
+}
+
+function withExcluded(buildArgs, excluded) {
+  const out = [...buildArgs];
+  for (const key of excluded) out.push(`--exclude-key=${key}`);
+  return out;
+}
+
+function targetsText(targets) {
+  return [targets.toBaijiahao && '百家号', targets.toToutiao && '今日头条']
+    .filter(Boolean)
+    .join('+');
+}
+
 function toutiaoArgs() {
   const out = ['--hot'];
   if (publish.includes('--no-wait')) out.push('--no-wait');
+  if (publish.includes('--force')) out.push('--force');
   return out;
 }
 
 async function publishLatest({ toBaijiahao, toToutiao }) {
   const failures = [];
+  let baijiahaoFailed = false;
+  let toutiaoFailed = false;
 
   if (toBaijiahao) {
     console.log(
@@ -206,6 +269,7 @@ async function publishLatest({ toBaijiahao, toToutiao }) {
     try {
       await runStep('scripts/hot-publish.js', publish);
     } catch (err) {
+      baijiahaoFailed = true;
       failures.push(`百家号：${err.message}`);
       console.error(`[hot:topic] 百家号发布失败：${err.message}`);
     }
@@ -217,6 +281,7 @@ async function publishLatest({ toBaijiahao, toToutiao }) {
     try {
       await runStep('scripts/publish-toutiao.js', toutiaoArgs());
     } catch (err) {
+      toutiaoFailed = true;
       failures.push(`今日头条：${err.message}`);
       console.error(`[hot:topic] 今日头条发布失败：${err.message}`);
     }
@@ -226,9 +291,114 @@ async function publishLatest({ toBaijiahao, toToutiao }) {
     console.log('[hot:topic] --dry-run：只生成，不发布');
   }
   if (failures.length) {
-    throw new Error(`发布未全部成功（${failures.join('；')}）`);
+    const err = new Error(`发布未全部成功（${failures.join('；')}）`);
+    err.failedTargets = { toBaijiahao: baijiahaoFailed, toToutiao: toutiaoFailed };
+    throw err;
   }
-  console.log('[hot:topic] 完成');
+}
+
+// 生成 + 内容校验，失败时抛错交给外层重试
+async function generateStage(keyword, { excluded, allowAgent }) {
+  const agentTopic = allowAgent ? agentTopicFor(keyword) : '';
+  let buildFailed = false;
+  try {
+    await runStep('scripts/hot-build.js', withExcluded(build, excluded));
+  } catch (err) {
+    buildFailed = true;
+    console.warn(`[hot:topic] 生成失败：${err.message}`);
+  }
+
+  if (buildFailed) {
+    if (agentTopic) {
+      await runAgent(agentTopic);
+      return;
+    }
+    const err = new Error(
+      allowAgent ? '生成失败，且没有可用的 agent 预置专题' : '生成失败（已换热点重试过）'
+    );
+    err.buildFailed = true;
+    throw err;
+  }
+
+  const check = await checkLatest(keyword);
+  if (keyword && !check.ok) {
+    const reason = check.issues?.length
+      ? check.issues.join('；')
+      : `生成内容没有覆盖「${check.missing.join('、') || keyword}」`;
+    console.warn(`[hot:topic] 内容校验未通过：${reason}`);
+
+    if (agentTopic) {
+      await runAgent(agentTopic);
+      return;
+    }
+
+    console.log('[hot:topic] 没有 agent 预置专题，尝试去掉关键词重新生成一次…');
+    try {
+      await runStep('scripts/hot-build.js', withExcluded(withoutKeyword(build), excluded));
+    } catch (err) {
+      err.buildFailed = true;
+      throw err;
+    }
+    const retry = await checkLatest(keyword);
+    if (!retry.ok) {
+      const err = new Error(
+        `重新生成后内容仍与关键词不匹配（${(retry.issues || retry.missing || []).join(
+          '；'
+        )}），已阻止发布；可换关键词或使用 npm run hot:agent -- --topic=...`
+      );
+      // 关键词不匹配换热点也没用，不再重试
+      err.noRetry = true;
+      throw err;
+    }
+    console.log('[hot:topic] 重新生成通过校验，继续发布');
+  }
+}
+
+// 主线重试用尽后：用失败事件/关键词做 agent 专题，最多再试 AGENT_ATTEMPTS 次
+async function runAgentFallback({ titles, keyword, targets, format }) {
+  if (AGENT_ATTEMPTS < 1) {
+    console.log('[hot:topic] HOT_AGENT_ATTEMPTS=0，跳过 agent 兜底');
+    return false;
+  }
+
+  const topics = [...new Set([keyword, ...topicCandidates(titles)].filter(Boolean))];
+  if (!topics.length) {
+    console.log('[hot:topic] 没有可用于 agent 的关键字，跳过兜底');
+    return false;
+  }
+
+  console.log(
+    `[hot:topic] 主线 ${RETRY_ATTEMPTS} 次均失败，改用 agent 专题（最多 ${AGENT_ATTEMPTS} 次）：${topics.join(
+      ' / '
+    )}`
+  );
+
+  let current = { ...targets };
+  for (let attempt = 1; attempt <= AGENT_ATTEMPTS; attempt++) {
+    const topic = topics[(attempt - 1) % topics.length];
+    console.log(`[hot:topic] agent 第 ${attempt}/${AGENT_ATTEMPTS} 次：${topic}`);
+    try {
+      await runStep('scripts/hot-agent-topic.js', [
+        `--topic=${topic}`,
+        `--format=${format}`,
+        '--no-publish',
+      ]);
+      await publishLatest(current);
+      console.log(`[hot:topic] agent 生成并发布成功：${topic}`);
+      return true;
+    } catch (err) {
+      // 只有部分平台失败时，下次只重发失败的平台
+      if (err.failedTargets) {
+        current = {
+          toBaijiahao: current.toBaijiahao && Boolean(err.failedTargets.toBaijiahao),
+          toToutiao: current.toToutiao && Boolean(err.failedTargets.toToutiao),
+        };
+      }
+      console.warn(`[hot:topic] agent 第 ${attempt} 次失败：${err.message}`);
+      if (attempt < AGENT_ATTEMPTS) await sleep(RETRY_DELAY_MS);
+    }
+  }
+  return false;
 }
 
 async function main() {
@@ -254,51 +424,77 @@ async function main() {
     }`
   );
 
-  const agentTopic = agentTopicFor(keyword);
-  let buildFailed = false;
-  try {
-    await runStep('scripts/hot-build.js', build);
-  } catch (err) {
-    buildFailed = true;
-    console.warn(`[hot:topic] 生成失败：${err.message}`);
-  }
+  const excluded = new Set();
+  const failedTitles = [];
+  let targets = { toBaijiahao, toToutiao };
+  let lastError = null;
+  const format = buildFormat();
 
-  if (buildFailed) {
-    if (agentTopic) {
-      await runAgent(agentTopic);
-      await publishLatest({ toBaijiahao, toToutiao });
-      return;
-    }
-    throw new Error('生成失败，且没有可用的 agent 预置专题');
-  }
-
-  const check = await checkLatest(keyword);
-  if (keyword && !check.ok) {
-    const reason = check.issues?.length
-      ? check.issues.join('；')
-      : `生成内容没有覆盖「${check.missing.join('、') || keyword}」`;
-    console.warn(`[hot:topic] 内容校验未通过：${reason}`);
-
-    if (agentTopic) {
-      await runAgent(agentTopic);
-      await publishLatest({ toBaijiahao, toToutiao });
-      return;
-    }
-
-    console.log('[hot:topic] 没有 agent 预置专题，尝试去掉关键词重新生成一次…');
-    await runStep('scripts/hot-build.js', withoutKeyword(build));
-    const retry = await checkLatest(keyword);
-    if (!retry.ok) {
-      throw new Error(
-        `重新生成后内容仍与关键词不匹配（${(retry.issues || retry.missing || []).join(
-          '；'
-        )}），已阻止发布；可换关键词或使用 npm run hot:agent -- --topic=...`
+  for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
+    if (attempt > 1) {
+      console.log(
+        `[hot:topic] 第 ${attempt}/${RETRY_ATTEMPTS} 次尝试：换一条新热点，重发${
+          targetsText(targets) || '（不发布）'
+        }`
       );
     }
-    console.log('[hot:topic] 重新生成通过校验，继续发布');
+
+    try {
+      await generateStage(keyword, { excluded, allowAgent: attempt === 1 });
+
+      const event = await latestEvent();
+      if (event.key) excluded.add(event.key);
+
+      await publishLatest(targets);
+      console.log('[hot:topic] 完成');
+      return;
+    } catch (err) {
+      lastError = err;
+
+      // 记录失败事件标题，主线用尽后用它提取 agent 关键字
+      if (!err.buildFailed) {
+        const event = await latestEvent();
+        if (event.key) failedTitles.push(event.title || event.key);
+      }
+
+      if (err.noRetry || attempt >= RETRY_ATTEMPTS) break;
+
+      const event = await latestEvent();
+      if (event.key) excluded.add(event.key);
+
+      // 只有部分平台失败时，下次只重发失败的平台
+      if (err.failedTargets) {
+        targets = {
+          toBaijiahao: targets.toBaijiahao && Boolean(err.failedTargets.toBaijiahao),
+          toToutiao: targets.toToutiao && Boolean(err.failedTargets.toToutiao),
+        };
+      }
+
+      console.warn(
+        `[hot:topic] 第 ${attempt} 次失败：${err.message}；${Math.round(
+          RETRY_DELAY_MS / 1000
+        )} 秒后换一条新热点重试`
+      );
+      await sleep(RETRY_DELAY_MS);
+    }
   }
 
-  await publishLatest({ toBaijiahao, toToutiao });
+  // 主线用尽：改用 agent 专题兜底，完成后回到正常流程
+  let agentTried = false;
+  if (!lastError?.noRetry && (targets.toBaijiahao || targets.toToutiao)) {
+    agentTried = AGENT_ATTEMPTS > 0 && Boolean(keyword || topicCandidates(failedTitles).length);
+    const ok = await runAgentFallback({ titles: failedTitles, keyword, targets, format });
+    if (ok) {
+      console.log('[hot:topic] 完成（agent 兜底）');
+      return;
+    }
+  }
+
+  const attempts =
+    RETRY_ATTEMPTS > 1
+      ? `（主线已尝试 ${RETRY_ATTEMPTS} 次${agentTried ? `、agent ${AGENT_ATTEMPTS} 次` : ''}）`
+      : '';
+  throw new Error(`${lastError?.message || '未知错误'}${attempts}`);
 }
 
 main().catch((err) => {

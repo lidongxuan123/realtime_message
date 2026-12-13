@@ -2,6 +2,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../src/config.js';
+import {
+  AGENT_ATTEMPTS,
+  RETRY_ATTEMPTS,
+  RETRY_DELAY_MS,
+  sleep,
+  topicCandidates,
+} from '../src/lib/hot-retry.js';
 
 /**
  * 热点速递定时器：默认每 69 分钟（1.15 小时）执行一次。
@@ -15,6 +22,7 @@ import { config } from '../src/config.js';
 
 const ROOT = path.resolve('.');
 const LOG_FILE = path.join(ROOT, 'output', 'cron-hot.log');
+const LATEST_FILE = path.join(ROOT, 'output', 'latest-hot.json');
 const INTERVAL_MINUTES = Number(process.env.HOT_INTERVAL_MINUTES || 69);
 
 if (!Number.isFinite(INTERVAL_MINUTES) || INTERVAL_MINUTES < 5) {
@@ -45,10 +53,25 @@ function publishTargetText() {
   return targets.length ? targets.join('+') : '关';
 }
 
-function buildArgs() {
-  if (FORCED_FORMAT) return [`--format=${FORCED_FORMAT}`];
-  const format = IMPACT_FORMATS[Math.floor(Math.random() * IMPACT_FORMATS.length)];
-  return [`--format=${format}`];
+function buildArgs(excluded = new Set()) {
+  const args = [];
+  if (FORCED_FORMAT) args.push(`--format=${FORCED_FORMAT}`);
+  else args.push(`--format=${IMPACT_FORMATS[Math.floor(Math.random() * IMPACT_FORMATS.length)]}`);
+  // 上一轮失败的事件不再重复选中，强制换一条新热点
+  for (const key of excluded) args.push(`--exclude-key=${key}`);
+  return args;
+}
+
+async function latestEvent() {
+  try {
+    const latest = JSON.parse(await fs.promises.readFile(LATEST_FILE, 'utf8'));
+    return {
+      key: String(latest?.eventKey || '').trim(),
+      title: String(latest?.eventTitle || latest?.title || '').trim(),
+    };
+  } catch {
+    return { key: '', title: '' };
+  }
 }
 
 if (process.argv.includes('--check')) {
@@ -61,6 +84,9 @@ if (process.argv.includes('--check')) {
         publish: PUBLISH_ENABLED,
         publishTargets: publishTargetText(),
         toutiaoNoWait: TOUTIAO_ARGS.includes('--no-wait'),
+        retryAttempts: RETRY_ATTEMPTS,
+        retryDelaySeconds: Math.round(RETRY_DELAY_MS / 1000),
+        agentAttempts: AGENT_ATTEMPTS,
         timezone: TIMEZONE,
         format: FORCED_FORMAT || `random(${IMPACT_FORMATS.join(' / ')})`,
         minutesPerDay: Math.round((24 * 60) / INTERVAL_MINUTES),
@@ -105,61 +131,194 @@ function nextRunText() {
   });
 }
 
+let lastFormatId = FORCED_FORMAT || 'format-1';
+
+// 发布到指定平台；任一平台失败时在 error.failedTargets 上标出，供外层只重试失败项
+async function publishRound({ baijiahao, toutiao }) {
+  const failures = [];
+  let baijiahaoFailed = false;
+  let toutiaoFailed = false;
+
+  if (baijiahao) {
+    log('开始发布百家号');
+    try {
+      await runStep('scripts/hot-publish.js');
+      log('百家号发布流程结束');
+    } catch (err) {
+      baijiahaoFailed = true;
+      failures.push(`百家号：${err.message}`);
+      log(`百家号发布失败：${err.message}`);
+    }
+  }
+
+  if (toutiao) {
+    log(`开始发布今日头条${TOUTIAO_ARGS.includes('--no-wait') ? '（不等待人工确认）' : ''}`);
+    try {
+      await runStep('scripts/publish-toutiao.js', TOUTIAO_ARGS);
+      log('今日头条发布流程结束');
+    } catch (err) {
+      toutiaoFailed = true;
+      failures.push(`今日头条：${err.message}`);
+      log(`今日头条发布失败：${err.message}`);
+    }
+  }
+
+  if (!baijiahao && !toutiao) {
+    log('HOT_PUBLISH=false，跳过发布');
+  }
+  if (failures.length) {
+    const err = new Error(`发布未全部成功（${failures.join('；')}）`);
+    err.failedTargets = { baijiahao: baijiahaoFailed, toutiao: toutiaoFailed };
+    throw err;
+  }
+}
+
+// 一次尝试：生成一条新热点，再发布到指定平台
+async function runRound(targets, excluded) {
+  const buildArgsList = buildArgs(excluded);
+  lastFormatId = buildArgsList[0].replace('--format=', '');
+  log(`开始生成热点速递（内容结构：${lastFormatId}）`);
+
+  try {
+    await runStep('scripts/hot-build.js', buildArgsList);
+  } catch (err) {
+    err.buildFailed = true;
+    throw err;
+  }
+  log('热点速递生成完成');
+
+  // 本轮事件记入排除列表：重试时会换一条新热点
+  const event = await latestEvent();
+  if (event.key) excluded.add(event.key);
+
+  try {
+    await publishRound(targets);
+  } catch (err) {
+    err.event = event;
+    throw err;
+  }
+  return event;
+}
+
+// 主线重试用尽后：用失败事件里提取的关键字做 agent 专题，最多再试 AGENT_ATTEMPTS 次
+async function runAgentFallback({ titles, targets }) {
+  if (AGENT_ATTEMPTS < 1) {
+    log('HOT_AGENT_ATTEMPTS=0，跳过 agent 兜底');
+    return false;
+  }
+
+  const topics = topicCandidates(titles);
+  if (!topics.length) {
+    log('主线重试已用尽，但没有可用于 agent 的关键字，跳过兜底');
+    return false;
+  }
+
+  log(
+    `主线 ${RETRY_ATTEMPTS} 次均失败，改用 agent 专题生成（最多 ${AGENT_ATTEMPTS} 次）：${topics.join(
+      ' / '
+    )}`
+  );
+
+  let current = { ...targets };
+  for (let attempt = 1; attempt <= AGENT_ATTEMPTS; attempt++) {
+    const topic = topics[(attempt - 1) % topics.length];
+    log(`agent 第 ${attempt}/${AGENT_ATTEMPTS} 次：${topic}`);
+    try {
+      await runStep('scripts/hot-agent-topic.js', [
+        `--topic=${topic}`,
+        `--format=${lastFormatId}`,
+        '--no-publish',
+      ]);
+      await publishRound(current);
+      log(`agent 生成并发布成功：${topic}`);
+      return true;
+    } catch (err) {
+      // 只有部分平台失败时，下次只重发失败的平台
+      if (err.failedTargets) {
+        current = {
+          baijiahao: current.baijiahao && Boolean(err.failedTargets.baijiahao),
+          toutiao: current.toutiao && Boolean(err.failedTargets.toutiao),
+        };
+      }
+      log(`agent 第 ${attempt} 次失败：${err.message}`);
+      if (attempt < AGENT_ATTEMPTS) await sleep(RETRY_DELAY_MS);
+    }
+  }
+  return false;
+}
+
 async function runOnce() {
   if (running) {
     log('上一轮任务未结束，本次跳过');
     return false;
   }
   running = true;
-  let ok = true;
   const started = Date.now();
+  const excluded = new Set();
+  const failedTitles = [];
+  let targets = { baijiahao: PUBLISH_BAIJIAHAO, toutiao: PUBLISH_TOUTIAO };
+  let lastError = null;
+
   try {
-    const buildArgsList = buildArgs();
-    log(`开始生成热点速递（内容结构：${buildArgsList[0].replace('--format=', '')}）`);
-    await runStep('scripts/hot-build.js', buildArgsList);
-    log('热点速递生成完成');
+    for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
+      if (attempt > 1) {
+        log(
+          `第 ${attempt}/${RETRY_ATTEMPTS} 次尝试：重新获取一条新热点，重发${
+            [targets.baijiahao && '百家号', targets.toutiao && '今日头条'].filter(Boolean).join('+') ||
+            '（不发布）'
+          }`
+        );
+      }
 
-    const failures = [];
-
-    if (PUBLISH_BAIJIAHAO) {
-      log('开始发布百家号');
       try {
-        await runStep('scripts/hot-publish.js');
-        log('百家号发布流程结束');
+        await runRound(targets, excluded);
+        log(`本轮完成，耗时 ${Math.round((Date.now() - started) / 1000)} 秒`);
+        return true;
       } catch (err) {
-        failures.push(`百家号：${err.message}`);
-        log(`百家号发布失败：${err.message}`);
+        lastError = err;
+
+        // 记录失败事件标题，主线用尽后用它提取 agent 关键字
+        if (!err.buildFailed) {
+          const event = err.event || (await latestEvent());
+          if (event?.key) failedTitles.push(event.title || event.key);
+        }
+
+        // 生成失败时整轮重试；只有部分平台发布失败时，下次只重发失败平台
+        if (err.failedTargets) {
+          targets = {
+            baijiahao: targets.baijiahao && Boolean(err.failedTargets.baijiahao),
+            toutiao: targets.toutiao && Boolean(err.failedTargets.toutiao),
+          };
+        }
+
+        if (attempt >= RETRY_ATTEMPTS) break;
+        log(
+          `本轮失败：${err.message}；${Math.round(RETRY_DELAY_MS / 1000)} 秒后换一条新热点重试`
+        );
+        await sleep(RETRY_DELAY_MS);
       }
     }
 
-    if (PUBLISH_TOUTIAO) {
-      log(
-        `开始发布今日头条${TOUTIAO_ARGS.includes('--no-wait') ? '（不等待人工确认）' : ''}`
-      );
-      try {
-        await runStep('scripts/publish-toutiao.js', TOUTIAO_ARGS);
-        log('今日头条发布流程结束');
-      } catch (err) {
-        failures.push(`今日头条：${err.message}`);
-        log(`今日头条发布失败：${err.message}`);
+    // 主线重试用尽：改用 agent 专题兜底，完成后照常回到下一轮定时任务
+    let agentTried = false;
+    if (targets.baijiahao || targets.toutiao) {
+      agentTried = AGENT_ATTEMPTS > 0 && topicCandidates(failedTitles).length > 0;
+      const ok = await runAgentFallback({ titles: failedTitles, targets });
+      if (ok) {
+        log(`本轮完成（agent 兜底），耗时 ${Math.round((Date.now() - started) / 1000)} 秒`);
+        return true;
       }
     }
 
-    if (!PUBLISH_BAIJIAHAO && !PUBLISH_TOUTIAO) {
-      log('HOT_PUBLISH=false，跳过发布');
-    }
-    if (failures.length) {
-      throw new Error(`发布未全部成功（${failures.join('；')}）`);
-    }
-
-    log(`本轮完成，耗时 ${Math.round((Date.now() - started) / 1000)} 秒`);
-  } catch (err) {
-    ok = false;
-    log(`本轮失败：${err.message}`);
+    log(
+      `本轮失败：${lastError?.message || '生成失败'}（主线 ${RETRY_ATTEMPTS} 次${
+        agentTried ? `、agent ${AGENT_ATTEMPTS} 次` : ''
+      }均未成功，等待下一轮）`
+    );
+    return false;
   } finally {
     running = false;
   }
-  return ok;
 }
 
 function scheduleNext() {

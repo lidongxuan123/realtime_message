@@ -62,6 +62,7 @@ async function main() {
 
   const toutiaoArgs = ['--hot'];
   if (args.includes('--no-wait')) toutiaoArgs.push('--no-wait');
+  if (args.includes('--force')) toutiaoArgs.push('--force');
 
   console.log('[hot:agent:toutiao] 发布到今日头条');
   await runStep('scripts/publish-toutiao.js', toutiaoArgs);

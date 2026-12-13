@@ -27,6 +27,8 @@
     "cron:hot": "node scripts/cron-hot.js",
     "cron:hot:all": "node scripts/cron-hot.js --both",
     "cron:hot:all:bg": "node cron-hot-daemon.js start --both",
+    "cron:hot:toutiao": "node scripts/cron-hot.js --toutiao",
+    "cron:hot:toutiao:bg": "node cron-hot-daemon.js start --toutiao",
     "cron:hot:bg": "node cron-hot-daemon.js start",
     "cron:hot:stop": "node cron-hot-daemon.js stop",
     "cron:hot:status": "node cron-hot-daemon.js status",
@@ -37,6 +39,7 @@
   },
   "dependencies": {
     "@andresaya/edge-tts": "^1.9.1",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

@@ -16,11 +16,31 @@ const FONT_SANS =
 const FONT_SERIF = "'Songti SC','SimSun','Noto Serif SC',serif";
 
 /**
- * 单条热点文章：只围绕一个最热事件，固定三部分：
- * 01 事情是什么
- * 02 会产生哪些影响（美股 / A股）
- * 03 后续还应该关注哪些方面
+ * 单条热点文章：只围绕一个最热事件。
+ * 01 事情是什么：所有事件都生成。
+ * 02 会产生哪些影响（美股 / A股）、03 后续还应该关注哪些方面：
+ * 只有宏观/全局类事件（美联储、CPI/PPI/GDP、战争、关税、原油黄金等）才展开，
+ * 公司回购、中标、财报等个体事件不再生成这两部分。
  */
+
+// 宏观/全局事件：需要展开「影响 + 后续关注」
+const MACRO_EVENT_RE =
+  /美联储|联储|FOMC|鲍威尔|加息|降息|利率决议|通胀|CPI|PPI|GDP|非农|就业|失业|PMI|经济数据|经济增速|衰退|滞胀|关税|贸易战|贸易协定|自由贸易|制裁|战争|冲突|袭击|空袭|导弹|停火|俄乌|俄罗斯|乌克兰|中东|伊朗|以色列|红海|霍尔木兹|北约|OPEC|欧佩克|原油|石油|金价|黄金|铜价|铝价|锂价|大宗商品|美元指数|汇率|美债|国债收益率|收益率曲线|央行|货币政策|财政政策|降准|LPR|宏观|全球经济|全球市场|风险偏好/i;
+const MACRO_TOPIC_RE = /经济|战争/;
+// 公司个体动作：即使标题里带「黄金」「铜」等品种词，也不展开宏观影响
+const COMPANY_ACTION_RE =
+  /回购|增持|减持|中标|签约|业绩预告|股东大会|股权激励|分红|派息|解禁|大宗交易/;
+
+export function needsImpactAnalysis(data = {}) {
+  const event = data.event || {};
+  const text = `${event.titleZh || event.title || ''} ${event.summaryZh || event.summary || ''}`;
+  const topics = (event.topics || []).map((topic) => topic.label || '').join(' ');
+
+  if (COMPANY_ACTION_RE.test(text) && !/美联储|CPI|PPI|GDP|战争|冲突|关税|通胀|非农/.test(text)) {
+    return false;
+  }
+  return MACRO_EVENT_RE.test(text) || MACRO_TOPIC_RE.test(topics);
+}
 
 const KEY_TERM_RE =
   /油价|原油|石油|黄金|金价|白银|美股|纳指|标普|道指|A股|沪指|美联储|降息|加息|关税|战争|停火|冲突|导弹|CPI|PPI|GDP|通胀|就业|财报|英伟达|特斯拉|Meta|博通|苹果|微软|亚马逊|谷歌|芯片|期货|大宗商品|OPEC|欧佩克|黄仁勋|比特币|加密货币|数字货币|区块链|量子|WTI|布伦特|Brent|\boil\b|\bcrude\b|\bwars?\b|ceasefire|\bfed\b|fomc|\becb\b|nasdaq|s&p|\bdow\b|\bgold\b|nvidia|jensen huang|\btariff|bitcoin|crypto|blockchain|quantum/i;
@@ -83,14 +103,19 @@ export function shortEventTitle(data, max = 32) {
 
 export function renderHotTitle(data, format = 'full') {
   const time = data.event?.time || data.stamp || '';
+  const macro = needsImpactAnalysis(data);
   const suffix =
     format === 'format-1'
-      ? '：事情与整体影响'
+      ? macro
+        ? '：事情与整体影响'
+        : '：发生了什么'
       : format === 'format-2'
         ? '：发生了什么'
         : format === 'format-3'
           ? '：发生了什么、为什么'
-          : '：对美股与A股影响';
+          : macro
+            ? '：对美股与A股影响'
+            : '：发生了什么';
   return `${time}｜${shortEventTitle(data)}${suffix}`;
 }
 
@@ -117,13 +142,21 @@ export function renderHotArticle(data, template = ARTICLE_TEMPLATES[0], format =
   const fontFamily = C.font === 'serif' ? FONT_SERIF : FONT_SANS;
 
   let sections;
-  if (format === 'format-1') {
+  if (data.aiArticle?.ok) {
+    // 有大模型正文时，长图与 ai-article.md 保持一致：开篇 / 各段 / 结尾各一张卡片
+    sections = [sec('hot-hero', hero(data)), aiOpeningCard(data.aiArticle)];
+    (data.aiArticle.sections || []).forEach((section, index) => {
+      sections.push(aiSectionCard(section, index + 2));
+    });
+    sections.push(aiEndingCard(data.aiArticle));
+  } else if (format === 'format-1') {
     sections = [
       sec('hot-hero', hero(data)),
       sec('hot-what', whatSection(data, true, format)),
-      sec('hot-impact-overall', overallImpactSection(data)),
-      sec('hot-footer', footerSection(data)),
     ];
+    // 整体影响同样只对宏观/全局事件展开
+    if (needsImpactAnalysis(data)) sections.push(sec('hot-impact-overall', overallImpactSection(data)));
+    sections.push(sec('hot-footer', footerSection(data)));
   } else if (format === 'format-2') {
     sections = [
       sec('hot-hero', hero(data)),
@@ -141,9 +174,11 @@ export function renderHotArticle(data, template = ARTICLE_TEMPLATES[0], format =
     sections = [
       sec('hot-hero', hero(data)),
       sec('hot-what', whatSection(data, false, format)),
-      sec('hot-impact', impactSection(data)),
-      sec('hot-watch', watchSection(data)),
     ];
+    // 只有宏观/全局事件才展开影响和后续关注
+    if (needsImpactAnalysis(data)) {
+      sections.push(sec('hot-impact', impactSection(data)), sec('hot-watch', watchSection(data)));
+    }
   }
   const body = sections.join('');
 
@@ -156,6 +191,109 @@ export function renderHotArticle(data, template = ARTICLE_TEMPLATES[0], format =
     body +
     '</div>'
   );
+}
+
+// ---------- 大模型正文卡片（开篇 / 各段 / 结论） ----------
+
+function aiCardTitle(emoji, title, index) {
+  return sectionTitle(emoji, title, C.violet, String(index).padStart(2, '0'), {
+    scale: 1.45,
+    palette: C,
+    variant: C.sectionVariant || 'badge',
+  });
+}
+
+function aiOpeningCard(ai) {
+  const inner = `<div style="font-size:20px;font-weight:800;color:${C.ink};line-height:1.78">${esc(
+    ai.opening || ''
+  )}</div>`;
+  return sec(
+    'hot-ai-opening',
+    aiCardTitle('💡', '开篇', 1) + card(inner, C.cardBg, C.cardBorder, C.radius)
+  );
+}
+
+function aiSectionCard(section, index) {
+  const inner = `<div style="font-size:19px;color:${C.ink};line-height:1.82">${esc(
+    section.text || ''
+  )}</div>`;
+  return sec(
+    `hot-ai-${index - 1}`,
+    aiCardTitle('🧭', section.label || '正文', index) + card(inner, C.cardBg, C.cardBorder, C.radius)
+  );
+}
+
+function aiEndingCard(ai) {
+  const inner =
+    `<div style="font-size:19px;color:${C.ink};line-height:1.82">${esc(ai.ending || '')}</div>` +
+    (ai.interaction
+      ? `<div style="margin-top:14px;padding-top:12px;border-top:1px dashed ${C.line};font-size:17px;font-weight:800;color:${C.violet};line-height:1.72">${esc(
+          ai.interaction
+        )}</div>`
+      : '');
+  const index = (ai.sections || []).length + 2;
+  return sec(
+    'hot-ai-ending',
+    aiCardTitle('🎯', '结论', index) + card(inner, C.cardBg, C.cardBorder, C.radius)
+  );
+}
+
+/**
+ * 长图分段：有大模型正文时按「开篇 / 各段 / 结论」逐张输出；
+ * 否则退回规则内容（宏观事件才展开影响和后续关注）。
+ */
+export function hotImageSections(data, format = 'full') {
+  if (data?.aiArticle?.ok) {
+    const ai = data.aiArticle;
+    const list = [
+      ['00-hero', '#hot-hero'],
+      ['01-opening', '#hot-ai-opening'],
+    ];
+    (ai.sections || []).forEach((_, index) => {
+      list.push([
+        `${String(index + 2).padStart(2, '0')}-ai-${index + 1}`,
+        `#hot-ai-${index + 1}`,
+      ]);
+    });
+    list.push([
+      `${String((ai.sections || []).length + 2).padStart(2, '0')}-ending`,
+      '#hot-ai-ending',
+    ]);
+    return list;
+  }
+
+  const macro = needsImpactAnalysis(data);
+  const id = format || 'full';
+  if (id === 'format-1') {
+    const list = [
+      ['00-hero', '#hot-hero'],
+      ['01-what', '#hot-what'],
+    ];
+    if (macro) list.push(['02-impact-overall', '#hot-impact-overall']);
+    list.push(['03-footer', '#hot-footer']);
+    return list;
+  }
+  if (id === 'format-2') {
+    return [
+      ['00-hero', '#hot-hero'],
+      ['01-what', '#hot-what'],
+      ['02-footer', '#hot-footer'],
+    ];
+  }
+  if (id === 'format-3') {
+    return [
+      ['00-hero', '#hot-hero'],
+      ['01-what', '#hot-what'],
+      ['02-reasons', '#hot-reasons'],
+      ['03-footer', '#hot-footer'],
+    ];
+  }
+  const list = [
+    ['00-hero', '#hot-hero'],
+    ['01-what', '#hot-what'],
+  ];
+  if (macro) list.push(['02-impact', '#hot-impact'], ['03-watch', '#hot-watch']);
+  return list;
 }
 
 // ---------- 头图 ----------

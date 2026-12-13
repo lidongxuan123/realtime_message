@@ -1,3 +1,5 @@
+import { isBoilerplateLine } from '../lib/text-clean.js';
+
 /**
  * 事件速写：根据热点类型生成「发生了什么」的说明和事实字段。
  * 不同类型用不同的字段组合，避免所有事件都套同一张表。
@@ -7,7 +9,7 @@ const TYPE_RULES = [
   {
     id: 'company',
     label: '公司 / 人物',
-    re: /英伟达|博通|苹果|微软|特斯拉|亚马逊|谷歌|\bmeta\b|黄仁勋|jensen huang|\bnvidia\b|\bbroadcom\b|财报|\bearnings\b|股价|市值|\bceo\b|董事长|营收|利润/i,
+    re: /英伟达|博通|苹果|微软|特斯拉|亚马逊|谷歌|\bmeta\b|黄仁勋|jensen huang|\bnvidia\b|\bbroadcom\b|财报|\bearnings\b|股价|市值|\bceo\b|董事长|营收|利润|(?<!逆)回购|增持|减持|业绩预告|中标|签约/i,
   },
   {
     id: 'geopolitics',
@@ -505,6 +507,12 @@ function premiseFor(type, event = {}, impact = {}) {
         themes.length ? `当前市场关注的主线包括${themes.join('、')}。` : '',
       ].filter(Boolean);
     case 'company':
+      if (/(?<!逆)回购/.test(text)) {
+        return [
+          '回购的影响主要看三个变量：回购金额占流通市值的比例、回购股份是注销还是用于股权激励、以及回购价相对现价的位置。',
+          '金额占比很小、又不注销的回购，更多是信号意义，难以单独改变筹码结构和趋势。',
+        ];
+      }
       return [
         '个股消息需要区分“事实”与“预期差”：财报、指引、订单或高管表态之所以影响股价，是因为它们改变了市场对盈利和估值的假设。',
         '同一消息在高低估值环境下的反应不同，后续还要看成交量、机构持仓和产业链公司的跟随。',
@@ -575,6 +583,7 @@ export function buildEventBackground(
 ) {
   const base = brief || buildEventBrief(event, impact);
   const rawSummary = String(event.summaryZh || event.summary || '').trim();
+  const eventText = `${event.titleZh || event.title || ''} ${rawSummary}`.trim();
   const whatKey = normalizeForCompare(what);
   const out = [];
 
@@ -583,10 +592,13 @@ export function buildEventBackground(
       .replace(/^[。；，\s]+/, '')
       .trim();
     if (value.length < 8 || value.length > 180) return false;
+    if (isBoilerplateLine(value)) return false;
     const key = normalizeForCompare(value);
     if (!key) return false;
     if (whatKey && whatKey.includes(key)) return false;
     if (what && similarText(what, value)) return false;
+    // 不要用复述事件本身的句子充当「背景」
+    if (eventText && similarText(eventText, value)) return false;
     const overlaps = out.some((s) => {
       const keyOf = normalizeForCompare(s);
       return (

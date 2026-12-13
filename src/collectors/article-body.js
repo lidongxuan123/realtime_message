@@ -1,4 +1,5 @@
 import { fetchBuffer } from '../lib/http.js';
+import { isBoilerplateLine } from '../lib/text-clean.js';
 
 /**
  * 抓取入选事件的原文正文，供 agent 提取背景与前提原因。
@@ -7,7 +8,7 @@ import { fetchBuffer } from '../lib/http.js';
  * 不保存全文、不整段转载。失败时静默回退到标题/摘要，不影响发布。
  */
 
-const BLOCK_TAGS = 'script|style|noscript|svg|iframe|form|nav|header|footer|aside|button|template';
+const BLOCK_TAGS = 'script|style|noscript|svg|iframe|form|nav|header|footer|aside|button|template|ul|ol';
 const BLOCK_RE = new RegExp(`<(${BLOCK_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, 'gi');
 const COMMENT_RE = /<!--[\s\S]*?-->/g;
 
@@ -84,6 +85,12 @@ function cleanLine(value) {
     .replace(/^(答|问|记者|编辑)\s*[:：]\s*/, '')
     .trim();
   if (text.length < 25 || text.length > 600) return '';
+  // 没有标点的长行，基本是导航/人名列表
+  if (text.length >= 12 && !/[，。；：、！？,.;:!?]/.test(text)) {
+    const cjk = (text.match(/[一-鿿]/g) || []).length;
+    if (cjk > 24 || !/\d/.test(text)) return '';
+  }
+  if (isBoilerplateLine(text)) return '';
   if (BOILERPLATE_RE.test(text)) return '';
   if (!/[一-鿿a-z]/i.test(text)) return '';
   if ((text.match(/\|/g) || []).length >= 3) return '';

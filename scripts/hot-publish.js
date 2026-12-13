@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../src/config.js';
+import { findRecentDuplicate, dedupeHours, similarDedupeHours } from '../src/lib/hot-dedupe.js';
 import { publishImageArticle } from '../src/publish/image-article.js';
 
 const LATEST_FILE = path.join(config.outputDir, 'latest-hot.json');
@@ -19,11 +20,6 @@ function articleIdArg() {
 }
 
 const ARTICLE_ID = articleIdArg();
-
-function dedupeHours() {
-  const value = Number(process.env.HOT_DEDUPE_HOURS || 24);
-  return Number.isFinite(value) && value > 0 ? value : 24;
-}
 
 async function loadHistory(file) {
   try {
@@ -56,7 +52,15 @@ async function main() {
 
   const data = JSON.parse(await fs.readFile(path.join(latest.dir, 'data.json'), 'utf8'));
 
-  if (data.agentReview && data.agentReview.ok === false && !process.argv.includes('--force')) {
+  // 大模型正文已生成时，以它为准，不再用规则引擎的篇幅校验拦截发布
+  const aiArticle = data.aiArticle?.ok ? data.aiArticle : null;
+
+  if (
+    !aiArticle &&
+    data.agentReview &&
+    data.agentReview.ok === false &&
+    !process.argv.includes('--force')
+  ) {
     throw new Error(
       `内容校验未通过：${(data.agentReview.issues || []).join('；')}。` +
         '请使用 npm run hot:agent 生成，或在确认内容后加 --force 强制发布'
@@ -89,25 +93,31 @@ async function main() {
     return;
   }
 
-  // 发布前再查一次，避免两轮任务同时生成了同一事件
+  // 发布前再查一次：同一事件或相似热点在窗口期内都不重复发布
   const published = await loadHistory(PUBLISHED_FILE);
-  const cutoff = Date.now() - dedupeHours() * 3600000;
-  const duplicate = published.find(
-    (entry) =>
-      entry?.key === latest.eventKey &&
-      entry?.dir !== latest.dir &&
-      Number.isFinite(Date.parse(entry.publishedAt)) &&
-      Date.parse(entry.publishedAt) >= cutoff
-  );
+  const duplicate =
+    !process.argv.includes('--force') &&
+    findRecentDuplicate({
+      key: String(latest.eventKey || '').trim(),
+      titles: [latest.eventTitle, data.event?.titleZh, data.event?.title].filter(Boolean),
+      history: published,
+      sameKeyHours: dedupeHours(),
+      similarHours: similarDedupeHours(),
+      platform: 'baijiahao',
+      excludeDir: latest.dir,
+    });
   if (!DRAFT && !ARTICLE_ID && duplicate) {
     console.log(
       JSON.stringify(
         {
           ok: true,
           skipped: true,
-          reason: `${dedupeHours()} 小时内已发布过同一事件`,
+          reason:
+            duplicate.reason === 'same'
+              ? `${dedupeHours()} 小时内已发布过同一事件`
+              : `${similarDedupeHours()} 小时内已发布过相似热点`,
           event: latest.eventTitle,
-          previous: duplicate,
+          previous: duplicate.entry,
           dir: latest.dir,
         },
         null,
@@ -117,15 +127,31 @@ async function main() {
     return;
   }
 
-  const lead = String(
-    data.introLead || '先看事件本身，再看对美股和 A 股的板块传导，最后列出后续观察点。'
-  );
-
-  const introHtml =
-    `<p>🕒 ${escapeHtml(data.event?.time || '')} · 热点速递</p>` +
-    `<p>${escapeHtml(data.event?.titleZh || data.event?.title || '')}</p>` +
-    `<p>${escapeHtml(lead)}</p>` +
-    '<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>';
+  let introHtml;
+  if (aiArticle) {
+    const parts = [
+      `<p>🕒 ${escapeHtml(data.event?.time || '')} · 热点速递</p>`,
+      `<p>${escapeHtml(data.event?.titleZh || data.event?.title || '')}</p>`,
+    ];
+    if (aiArticle.opening) parts.push(`<p>${escapeHtml(aiArticle.opening)}</p>`);
+    for (const section of aiArticle.sections || []) {
+      parts.push(`<h3>${escapeHtml(section.label)}</h3>`);
+      parts.push(`<p>${escapeHtml(section.text)}</p>`);
+    }
+    if (aiArticle.ending) parts.push(`<p>${escapeHtml(aiArticle.ending)}</p>`);
+    if (aiArticle.interaction) parts.push(`<p>${escapeHtml(aiArticle.interaction)}</p>`);
+    parts.push('<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>');
+    introHtml = parts.join('');
+  } else {
+    const lead = String(
+      data.introLead || '先看事件本身，再看对美股和 A 股的板块传导，最后列出后续观察点。'
+    );
+    introHtml =
+      `<p>🕒 ${escapeHtml(data.event?.time || '')} · 热点速递</p>` +
+      `<p>${escapeHtml(data.event?.titleZh || data.event?.title || '')}</p>` +
+      `<p>${escapeHtml(lead)}</p>` +
+      '<p style="color:#7c3aed;font-weight:700">#股票投资# #实时国际消息#</p>';
+  }
 
   const footerHtml =
     '<p style="color:#7c3aed;font-size:12px;font-weight:700">#股票投资# #实时国际消息#</p>' +
@@ -158,8 +184,10 @@ async function main() {
     published.push({
       key: latest.eventKey,
       eventTitle: latest.eventTitle,
+      sourceTitle: data.event?.title || '',
       title,
       dir: latest.dir,
+      platform: 'baijiahao',
       publishedAt: new Date().toISOString(),
       articleId: result.article?.id || null,
       status: result.article?.status ?? null,

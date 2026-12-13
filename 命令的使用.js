@@ -20,6 +20,8 @@
     "cron:hot:all": "node scripts/cron-hot.js --both", // 定时器发送两个
 
     "cron:hot:all:bg": "node cron-hot-daemon.js start --both", // 后台运行两个
+    "cron:hot:toutiao": "node scripts/cron-hot.js --toutiao", // 定时器只发送头条
+    "cron:hot:toutiao:bg": "node cron-hot-daemon.js start --toutiao", // 后台只发送头条
     "cron:hot:status": "node cron-hot-daemon.js status", // 查看后台运行状态
     "cron:hot:logs": "node cron-hot-daemon.js logs", // 查看后台运行日志
     "toutiao:login": "node scripts/login-toutiao.js", // 头条登录
