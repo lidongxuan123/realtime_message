@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
  * cron:hot 后台常驻管理器（Windows 友好）。
  *
  * 用法（在项目根目录）：
- *   node cron-hot-daemon.js start            后台启动，启动即跑一轮，之后每 69 分钟一轮
+ *   node cron-hot-daemon.js start            后台启动，启动即跑一轮，之后间隔 80±20 分钟一轮（0-4 点不发送）
  *   node cron-hot-daemon.js start --both     后台启动，同时发百家号和今日头条
  *   node cron-hot-daemon.js start --toutiao  后台启动，只发今日头条
  *   node cron-hot-daemon.js start --no-initial  启动后等第一个间隔再跑

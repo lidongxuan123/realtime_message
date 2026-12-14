@@ -11,10 +11,11 @@ import {
 } from '../src/lib/hot-retry.js';
 
 /**
- * 热点速递定时器：默认每 69 分钟（1.15 小时）执行一次。
+ * 热点速递定时器：默认间隔 = 80 分钟基准 + 随机(-20~20)分钟，即每轮 60~100 分钟。
+ * 0:00-4:00 不发送：若下一次发送时间落在该时段，自动顺延到 4:00。
  * 流程：抓热点 + 行情 → 选事件 → 生成封面/长图 → 发布百家号。
  *
- * node scripts/cron-hot.js           常驻，启动即跑一轮，之后每 69 分钟
+ * node scripts/cron-hot.js           常驻，启动即跑一轮，之后按随机间隔执行
  * node scripts/cron-hot.js --now     立即跑一轮后退出
  * node scripts/cron-hot.js --check   只打印配置
  * node scripts/cron-hot.js --no-initial  启动后等第一个间隔再跑
@@ -23,14 +24,34 @@ import {
 const ROOT = path.resolve('.');
 const LOG_FILE = path.join(ROOT, 'output', 'cron-hot.log');
 const LATEST_FILE = path.join(ROOT, 'output', 'latest-hot.json');
-const INTERVAL_MINUTES = Number(process.env.HOT_INTERVAL_MINUTES || 69);
+const BASE_INTERVAL_MINUTES = Number(process.env.HOT_INTERVAL_MINUTES || 80);
+const INTERVAL_JITTER_MINUTES = Number(process.env.HOT_INTERVAL_JITTER_MINUTES ?? 20);
+const QUIET_START_HOUR = Number(process.env.HOT_QUIET_START_HOUR ?? 0);
+const QUIET_END_HOUR = Number(process.env.HOT_QUIET_END_HOUR ?? 4);
 
-if (!Number.isFinite(INTERVAL_MINUTES) || INTERVAL_MINUTES < 5) {
+if (!Number.isFinite(BASE_INTERVAL_MINUTES) || BASE_INTERVAL_MINUTES < 5) {
   console.error('HOT_INTERVAL_MINUTES 必须是不小于 5 的数字');
   process.exit(1);
 }
+if (!Number.isFinite(INTERVAL_JITTER_MINUTES) || INTERVAL_JITTER_MINUTES < 0) {
+  console.error('HOT_INTERVAL_JITTER_MINUTES 必须是不小于 0 的数字');
+  process.exit(1);
+}
+if (BASE_INTERVAL_MINUTES - INTERVAL_JITTER_MINUTES < 1) {
+  console.error('HOT_INTERVAL_MINUTES - HOT_INTERVAL_JITTER_MINUTES 必须大于 0');
+  process.exit(1);
+}
+if (
+  !Number.isInteger(QUIET_START_HOUR) ||
+  !Number.isInteger(QUIET_END_HOUR) ||
+  QUIET_START_HOUR < 0 ||
+  QUIET_END_HOUR > 24 ||
+  QUIET_START_HOUR >= QUIET_END_HOUR
+) {
+  console.error('静默时段配置无效：需要 0 <= HOT_QUIET_START_HOUR < HOT_QUIET_END_HOUR <= 24');
+  process.exit(1);
+}
 
-const INTERVAL_MS = Math.round(INTERVAL_MINUTES * 60 * 1000);
 const RUN_ON_START = process.env.HOT_RUN_ON_START !== 'false' && !process.argv.includes('--no-initial');
 const TIMEZONE = config.timezone || 'Asia/Shanghai';
 // 定时任务面向普通读者，必须包含「会产生什么影响」；format-2 / format-3 没有影响板块。
@@ -78,8 +99,13 @@ if (process.argv.includes('--check')) {
   console.log(
     JSON.stringify(
       {
-        intervalMinutes: INTERVAL_MINUTES,
-        intervalMs: INTERVAL_MS,
+        baseIntervalMinutes: BASE_INTERVAL_MINUTES,
+        jitterMinutes: INTERVAL_JITTER_MINUTES,
+        intervalRangeMinutes: [
+          BASE_INTERVAL_MINUTES - INTERVAL_JITTER_MINUTES,
+          BASE_INTERVAL_MINUTES + INTERVAL_JITTER_MINUTES,
+        ],
+        quietHours: `${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00（不发送）`,
         runOnStart: RUN_ON_START,
         publish: PUBLISH_ENABLED,
         publishTargets: publishTargetText(),
@@ -89,13 +115,43 @@ if (process.argv.includes('--check')) {
         agentAttempts: AGENT_ATTEMPTS,
         timezone: TIMEZONE,
         format: FORCED_FORMAT || `random(${IMPACT_FORMATS.join(' / ')})`,
-        minutesPerDay: Math.round((24 * 60) / INTERVAL_MINUTES),
+        avgMinutesPerDay: Math.round(((24 - (QUIET_END_HOUR - QUIET_START_HOUR)) * 60) / BASE_INTERVAL_MINUTES),
       },
       null,
       2
     )
   );
   process.exit(0);
+}
+
+// 取指定时刻在目标时区下的时/分/秒
+function zonedTime(ms) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE,
+    hourCycle: 'h23',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(ms));
+  const pick = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
+  return { hour: pick('hour'), minute: pick('minute'), second: pick('second') };
+}
+
+function isQuietTime(ms = Date.now()) {
+  const hour = zonedTime(ms).hour;
+  return hour >= QUIET_START_HOUR && hour < QUIET_END_HOUR;
+}
+
+// 当前处于静默时段时，距离静默结束（QUIET_END_HOUR 点整）还有多少毫秒
+function msUntilQuietEnd(ms = Date.now()) {
+  const { hour, minute, second } = zonedTime(ms);
+  const msIntoSecond = ms % 1000;
+  const remainingSeconds = QUIET_END_HOUR * 3600 - (hour * 3600 + minute * 60 + second);
+  return Math.max(0, remainingSeconds * 1000 - msIntoSecond);
+}
+
+function formatTime(ms) {
+  return new Date(ms).toLocaleString('zh-CN', { timeZone: TIMEZONE, hour12: false });
 }
 
 function log(message) {
@@ -123,13 +179,6 @@ function runStep(script, args = []) {
 }
 
 let running = false;
-
-function nextRunText() {
-  return new Date(Date.now() + INTERVAL_MS).toLocaleString('zh-CN', {
-    timeZone: TIMEZONE,
-    hour12: false,
-  });
-}
 
 let lastFormatId = FORCED_FORMAT || 'format-1';
 
@@ -321,11 +370,51 @@ async function runOnce() {
   }
 }
 
+// 计算下一次发送时间：基准间隔 + 随机偏移，落在静默时段则顺延到静默结束
+function computeNextRun(from = Date.now()) {
+  const offsetMinutes =
+    INTERVAL_JITTER_MINUTES > 0
+      ? Math.floor(Math.random() * (INTERVAL_JITTER_MINUTES * 2 + 1)) - INTERVAL_JITTER_MINUTES
+      : 0;
+  const intervalMinutes = BASE_INTERVAL_MINUTES + offsetMinutes;
+  let nextAt = from + intervalMinutes * 60 * 1000;
+  let pushedFromQuiet = false;
+  if (isQuietTime(nextAt)) {
+    nextAt += msUntilQuietEnd(nextAt);
+    pushedFromQuiet = true;
+  }
+  return { nextAt, intervalMinutes, offsetMinutes, pushedFromQuiet };
+}
+
 function scheduleNext() {
-  setTimeout(async () => {
+  const plan = computeNextRun();
+  log(
+    `下一轮预计：${formatTime(plan.nextAt)}（基准 ${BASE_INTERVAL_MINUTES} 分钟，随机 ${
+      plan.offsetMinutes >= 0 ? '+' : ''
+    }${plan.offsetMinutes} 分钟，间隔 ${plan.intervalMinutes} 分钟${
+      plan.pushedFromQuiet
+        ? `；落在 ${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00 静默时段，顺延至 ${QUIET_END_HOUR}:00`
+        : ''
+    }）`
+  );
+
+  const tick = async () => {
+    // 兜底：到点时若仍处于静默时段（如系统休眠后唤醒），直接顺延
+    if (isQuietTime()) {
+      const wait = msUntilQuietEnd();
+      log(
+        `当前处于 ${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00 静默时段，不发送，顺延至 ${formatTime(
+          Date.now() + wait
+        )}`
+      );
+      setTimeout(tick, Math.max(1000, wait));
+      return;
+    }
     await runOnce();
     scheduleNext();
-  }, INTERVAL_MS);
+  };
+
+  setTimeout(tick, Math.max(0, plan.nextAt - Date.now()));
 }
 
 if (process.argv.includes('--now')) {
@@ -334,9 +423,11 @@ if (process.argv.includes('--now')) {
 }
 
 log(
-  `热点速递定时器已启动：每 ${INTERVAL_MINUTES} 分钟（约 ${(INTERVAL_MINUTES / 60).toFixed(
-    2
-  )} 小时）一轮，时区 ${TIMEZONE}，发布=${publishTargetText()}，内容结构=${
+  `热点速递定时器已启动：间隔 ${BASE_INTERVAL_MINUTES}±${INTERVAL_JITTER_MINUTES} 分钟（${
+    BASE_INTERVAL_MINUTES - INTERVAL_JITTER_MINUTES
+  }~${BASE_INTERVAL_MINUTES + INTERVAL_JITTER_MINUTES} 分钟），${QUIET_START_HOUR}:00-${
+    QUIET_END_HOUR
+  }:00 不发送，时区 ${TIMEZONE}，发布=${publishTargetText()}，内容结构=${
     FORCED_FORMAT || `随机(${IMPACT_FORMATS.join('/')})`
   }`
 );
@@ -346,10 +437,17 @@ if (FORCED_FORMAT && !IMPACT_FORMATS.includes(FORCED_FORMAT)) {
 }
 
 if (RUN_ON_START) {
-  await runOnce();
+  if (isQuietTime()) {
+    log(
+      `当前处于 ${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00 静默时段，跳过启动首轮，等待 ${formatTime(
+        Date.now() + msUntilQuietEnd()
+      )}`
+    );
+  } else {
+    await runOnce();
+  }
 } else {
   log('已跳过启动首轮（HOT_RUN_ON_START=false）');
 }
 
-log(`下一轮预计：${nextRunText()}`);
 scheduleNext();

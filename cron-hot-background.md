@@ -23,7 +23,7 @@
 ### 2.1 命令
 
 ```bash
-# 后台启动：默认启动即跑一轮，之后每 69 分钟一轮（只发百家号）
+# 后台启动：默认启动即跑一轮，之后间隔 80±20 分钟一轮（0-4 点不发送，只发百家号）
 node cron-hot-daemon.js start
 
 # 后台启动：每轮同时发百家号和今日头条
@@ -171,7 +171,7 @@ node scripts/cron-hot.js --check
 
 ## 6. 相关文件
 
-- `scripts/cron-hot.js` — 定时器主逻辑（每 69 分钟调用生成与发布）
+- `scripts/cron-hot.js` — 定时器主逻辑（间隔 80±20 分钟，0:00-4:00 不发送，调用生成与发布）
 - `cron-hot-daemon.js` — 后台启动 / 停止 / 状态 / 日志管理
 - `scripts/hot-build.js` — 生成封面与长图
 - `scripts/hot-publish.js` — 发布到百家号
