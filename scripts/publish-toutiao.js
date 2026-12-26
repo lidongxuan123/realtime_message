@@ -9,26 +9,33 @@ const PUBLISH_URL =
 const ROOT = path.resolve('.');
 const useMain = process.argv.includes('--main');
 const useHot = process.argv.includes('--hot');
+const reportArg = process.argv.find((arg) => arg.startsWith('--report='));
+const reportPath = reportArg ? reportArg.slice('--report='.length).trim() : '';
+const useReport = Boolean(reportPath);
 const noWait = process.argv.includes('--no-wait');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function loadReport() {
-  const latestPath = path.join(
-    ROOT,
-    'output',
-    useHot ? 'latest-hot.json' : useMain ? 'latest.json' : 'latest-us.json'
-  );
   let latest;
-  try {
-    latest = JSON.parse(await fs.readFile(latestPath, 'utf8'));
-  } catch {
-    throw new Error(
-      useHot
-        ? '还没有热点数据，请先运行 npm run hot:build'
-        : useMain
-          ? '还没有主早报数据，请先运行 npm run generate'
-          : '还没有美股数据，请先运行 npm run us:build'
+  if (useReport) {
+    latest = JSON.parse(await fs.readFile(path.resolve(ROOT, reportPath), 'utf8'));
+  } else {
+    const latestPath = path.join(
+      ROOT,
+      'output',
+      useHot ? 'latest-hot.json' : useMain ? 'latest.json' : 'latest-us.json'
     );
+    try {
+      latest = JSON.parse(await fs.readFile(latestPath, 'utf8'));
+    } catch {
+      throw new Error(
+        useHot
+          ? '还没有热点数据，请先运行 npm run hot:build'
+          : useMain
+            ? '还没有主早报数据，请先运行 npm run generate'
+            : '还没有美股数据，请先运行 npm run us:build'
+      );
+    }
   }
 
   const dir = latest.dir;
@@ -317,6 +324,17 @@ async function main() {
         const lines = [
           `${report.data.event?.time || ''} · 热点速递`,
           report.data.introLead || '',
+          '#股票投资# #实时国际消息#',
+        ].filter(Boolean);
+        for (const line of lines) {
+          await page.keyboard.insertText(line);
+          await page.keyboard.press('Enter');
+        }
+        await page.keyboard.press('Enter');
+      } else if (useReport) {
+        const lines = [
+          `${report.data.reportLabel || '行情分析'} · ${report.data.stamp || ''}`,
+          report.data.article?.opening || '',
           '#股票投资# #实时国际消息#',
         ].filter(Boolean);
         for (const line of lines) {

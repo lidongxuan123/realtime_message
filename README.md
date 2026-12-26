@@ -71,7 +71,7 @@ npm start
 | `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 抗量子/加密货币固定入口 | 固定主题 |
 | `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=抗量子加密对加密货币的影响 --draft` | 生成并存草稿 | 先审稿 |
 | `npm run hot:quantum:toutiao` | `node scripts/hot-agent-toutiao.js --topic=抗量子加密对加密货币的影响` | 只生成并发布到今日头条 | 头条分发 |
-| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 80±20 分钟生成并发布到百家号（0-4 点不发送） | 热点定时 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每天 5:00 开始，每 150±20 分钟生成并发布（0-5 点不发送），并在固定时间生成行情分析 | 热点定时 |
 | `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台定时 |
 | `npm run cron:hot:toutiao` | `node scripts/cron-hot.js --toutiao` | 常驻，只发布到今日头条 | 单平台定时 |
 | `npm run cron:hot:all:bg` | `node cron-hot-daemon.js start --both` | 后台常驻，双平台发布 | 长期双平台 |
@@ -173,10 +173,10 @@ npm run hot:publish
 3. `npm run hot:build`：只抓取热点和行情，选出最热的一条，生成 `output/hot-日期-时分秒/` 下的 `cover.png`、3–4 张长图和 `data.json`，**不会发到百家号**。适合先检查封面事件、排版和分析内容。
 4. `npm run hot:draft`：生成后上传 3–4 张长图、设置封面，并点击「存草稿」保存到百家号草稿箱，**不会公开发布**；适合先审稿。`npm run hot:publish` 则是读取 `output/latest-hot.json` 指向的最新生成结果，上传图片、设置封面并直接发布；发布成功后会写入 `output/hot-published.json`，用于下一轮去重。
 
-### 常驻定时（每 80±20 分钟自动发布，0:00-4:00 不发送）
+### 常驻定时（每天 5:00 开始，每 150±20 分钟自动发布，0:00-5:00 不发送）
 
 ```bash
-# 启动定时器：默认启动即跑一轮，之后每轮间隔 80±20 分钟（0-4 点不发送，顺延到 4 点）
+# 启动定时器：默认启动即跑一轮，之后每轮间隔 150±20 分钟（0-5 点不发送，顺延到 5 点）
 npm run cron:hot
 
 # 同时发布到百家号和今日头条
@@ -200,7 +200,7 @@ HOT_PUBLISH=false npm run cron:hot -- --now
 
 解释：
 
-- `npm run cron:hot`：进程常驻，内部依次调用 `scripts/hot-build.js` 和 `scripts/hot-publish.js`；每轮完成后等待「80 分钟 + 随机(-20~20) 分钟」进入下一轮，避免任务重叠；0:00-4:00 不发送，落在该时段的任务顺延到 4:00。终端关闭进程就停止，长期运行请用 pm2。
+- `npm run cron:hot`：进程常驻，内部依次调用 `scripts/hot-build.js` 和 `scripts/hot-publish.js`；每轮完成后等待「150 分钟 + 随机(-20~20) 分钟」进入下一轮，避免任务重叠；0:00-5:00 不发送，落在该时段的任务顺延到 5:00（即每天第一轮在 5 点）。同时按固定时间生成并发布行情分析：05:00 美股收市复盘、09:50 A股早盘、11:30 A股午盘、15:10 A股收盘、22:40 美股开盘；热点轮次会自动避开这些时间点前后 30 分钟（可用 REPORT_AVOID_MINUTES 调整）。终端关闭进程就停止，长期运行请用 pm2。
 - `npm run cron:hot:all`：同上，但每轮在百家号之后继续发布到今日头条；头条默认带 `--no-wait`，不等待人工确认。任一平台失败不会阻塞另一个平台，本轮最终会以失败状态记录。
 - `npm run cron:hot:toutiao`：只发今日头条，不走百家号；失败重试、换热点和 agent 兜底只针对头条。后台常驻用 `npm run cron:hot:toutiao:bg`。
 - **失败自动换热点重试**：一轮内生成失败、内容校验不通过或发布失败时，不直接等下个周期，而是重新抓取热点、换一条新事件再生成并补发；只重发失败的平台（百家号已成功就只补头条），失败过的事件不会在本轮重复选中。默认最多尝试 3 次、每次间隔 30 秒，可用 `HOT_RETRY_ATTEMPTS` / `HOT_RETRY_DELAY_SECONDS` 调整（设 `HOT_RETRY_ATTEMPTS=1` 即关闭）。手工执行的 `hot:run` 使用同一套重试参数。
@@ -209,6 +209,7 @@ HOT_PUBLISH=false npm run cron:hot -- --now
 - `-- --no-initial`：启动后不立即跑，适合在指定时间窗口前预热进程。
 - `-- --check`：只打印 `intervalMinutes`、`timezone`、`publish`、`publishTargets`、`toutiaoNoWait` 等配置，不抓数据、不发布。
 - `HOT_PUBLISH=false`：只生成封面和长图，跳过百家号发布，适合先观察内容质量。
+- **定时行情分析**：常驻进程除热点速递外，还会按北京时间固定时间生成分析文章并发布：`05:00` 美股收市复盘（`us-close`）、`09:50` A股早盘（`a-early`）、`11:30` A股午盘（`a-noon`）、`15:10` A股收盘（`a-close`）、`22:40` 美股开盘（`us-open`）。提示词与要求见 `src/reports/presets.js`（对应 报告01.md），每篇都包含个人分析和明日预判；遇到周末/法定节假日休市时，该时间点自动改为发布一篇热点速递（`REPORT_HOLIDAY_FALLBACK=false` 可关闭）。可手动执行：`node scripts/scheduled-report.js --type=us-close --no-publish`（只生成不发布），或 `node scripts/cron-hot.js --report=a-close --no-publish`。`REPORT_ENABLED=false` 可关闭定时分析。
 
 后台常驻（推荐）：
 
@@ -512,7 +513,7 @@ npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 | `npm run hot:quantum` | `node scripts/hot-topic.js --format=format-2 --keyword=抗量子加密对加密货币的影响` | 固定主题生成并发布 | 抗量子/加密货币 |
 | `npm run hot:quantum:draft` | `node scripts/hot-agent-topic.js --topic=... --draft` | 固定主题存草稿 | 先审稿 |
 | `npm run hot:quantum:toutiao` | agent 生成 + `publish-toutiao.js --hot` | 固定主题发今日头条 | 头条分发 |
-| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每 80±20 分钟自动生成并发布到百家号（0-4 点不发送） | 长期运营 |
+| `npm run cron:hot` | `node scripts/cron-hot.js` | 常驻，每天 5:00 开始每 150±20 分钟自动生成并发布（0-5 点不发送），并生成定时行情分析 | 长期运营 |
 | `npm run cron:hot:all` | `node scripts/cron-hot.js --both` | 常驻，每轮同时发布百家号和今日头条 | 双平台运营 |
 | `npm run cron:hot:toutiao` | `node scripts/cron-hot.js --toutiao` | 常驻，只发布今日头条 | 单平台运营 |
 | `npm run cron:hot:toutiao:bg` | `node cron-hot-daemon.js start --toutiao` | 后台常驻，只发今日头条 | 长期单平台 |
@@ -538,8 +539,8 @@ npm run hot:run:all -- --keyword=黄仁勋 --no-wait
 ### `.env` 配置
 
 ```ini
-HOT_INTERVAL_MINUTES=80   # 基准间隔（分钟）
-HOT_INTERVAL_JITTER_MINUTES=20  # 随机偏移 ±20 分钟，实际间隔 60~100 分钟
+HOT_INTERVAL_MINUTES=150  # 基准间隔（分钟）
+HOT_INTERVAL_JITTER_MINUTES=20  # 随机偏移 ±20 分钟，实际间隔 76~116 分钟
 HOT_RUN_ON_START=true     # 启动时先跑一轮
 HOT_PUBLISH=true          # false = 只生成不发布
 HOT_RETRY_ATTEMPTS=3      # 失败后换新热点重试的最多尝试次数（含首次）
@@ -827,7 +828,7 @@ scripts/           login / generate / publish / hot-build / hot-publish / cron-h
 
 **定时没触发**：确认 `CRON_ENABLED=true`、服务器时区为 `Asia/Shanghai`，且进程一直存活。
 
-**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认间隔 = 80 分钟基准 + 随机(-20~20) 分钟（60~100 分钟），0:00-4:00 不发送（自动顺延到 4:00）；同一事件默认 24 小时内不重复发布，相同或相似热点默认至少间隔 8 小时，若已发过会自动选下一条未使用的热点。只运行 `hot:build` 或 `HOT_PUBLISH=false` 预览时，过去 6 小时生成过的事件也会跳过，不会每次都是同一条。可用 `HOT_INTERVAL_MINUTES`、`HOT_INTERVAL_JITTER_MINUTES`、`HOT_DEDUPE_HOURS`、`HOT_SIMILAR_DEDUPE_HOURS`、`HOT_GENERATED_DEDUPE_HOURS` 调整。
+**热点速递多久发一次 / 会不会重复**：`npm run cron:hot` 默认间隔 = 150 分钟基准 + 随机(-20~20) 分钟（130~170 分钟），0:00-5:00 不发送（自动顺延到 5:00）；同一事件默认 24 小时内不重复发布，相同或相似热点默认至少间隔 8 小时，若已发过会自动选下一条未使用的热点。只运行 `hot:build` 或 `HOT_PUBLISH=false` 预览时，过去 6 小时生成过的事件也会跳过，不会每次都是同一条。可用 `HOT_INTERVAL_MINUTES`、`HOT_INTERVAL_JITTER_MINUTES`、`HOT_DEDUPE_HOURS`、`HOT_SIMILAR_DEDUPE_HOURS`、`HOT_GENERATED_DEDUPE_HOURS` 调整。
 
 **热点速递只想生成不想发**：把 `.env` 的 `HOT_PUBLISH` 设为 `false`，或运行 `npm run hot:build`；`npm run cron:hot -- --now` 可立即跑一轮。
 

@@ -1,5 +1,5 @@
 /** 北京时间与交易日工具 */
-export function nowBJ() {
+export function nowBJ(ms = Date.now()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -9,7 +9,7 @@ export function nowBJ() {
     minute: '2-digit',
     second: '2-digit',
     hour12: false,
-  }).formatToParts(new Date());
+  }).formatToParts(new Date(ms));
 
   const get = (type) => parts.find((p) => p.type === type)?.value;
   const dateKey = `${get('year')}-${get('month')}-${get('day')}`;

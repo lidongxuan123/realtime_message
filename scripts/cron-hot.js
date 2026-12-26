@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import cron from 'node-cron';
 import { config } from '../src/config.js';
+import { REPORT_TASKS, findReportTask } from '../src/reports/presets.js';
+import { getMarketSessionStatus } from '../src/lib/trading-calendar.js';
 import {
   AGENT_ATTEMPTS,
   RETRY_ATTEMPTS,
@@ -11,12 +14,16 @@ import {
 } from '../src/lib/hot-retry.js';
 
 /**
- * 热点速递定时器：默认间隔 = 80 分钟基准 + 随机(-20~20)分钟，即每轮 60~100 分钟。
- * 0:00-4:00 不发送：若下一次发送时间落在该时段，自动顺延到 4:00。
+ * 热点速递 + 定时行情分析定时器：
+ * - 每天 05:00 开始执行，基准间隔 150 分钟 + 随机(-20~20)分钟，即每轮 130~170 分钟；
+ *   0:00-5:00 不发送，落在该时段的任务自动顺延到 05:00（即每天第一轮在 5 点）。
+ * - 另外在固定时间生成行情分析：05:00 美股收市复盘、09:50 A股早盘、11:30 A股午盘、
+ *   15:10 A股收盘、22:40 美股开盘（见 src/reports/presets.js）。
  * 流程：抓热点 + 行情 → 选事件 → 生成封面/长图 → 发布百家号。
  *
  * node scripts/cron-hot.js           常驻，启动即跑一轮，之后按随机间隔执行
  * node scripts/cron-hot.js --now     立即跑一轮后退出
+ * node scripts/cron-hot.js --report=us-close  立即生成一篇定时分析后退出
  * node scripts/cron-hot.js --check   只打印配置
  * node scripts/cron-hot.js --no-initial  启动后等第一个间隔再跑
  */
@@ -24,10 +31,21 @@ import {
 const ROOT = path.resolve('.');
 const LOG_FILE = path.join(ROOT, 'output', 'cron-hot.log');
 const LATEST_FILE = path.join(ROOT, 'output', 'latest-hot.json');
-const BASE_INTERVAL_MINUTES = Number(process.env.HOT_INTERVAL_MINUTES || 80);
+const BASE_INTERVAL_MINUTES = Number(process.env.HOT_INTERVAL_MINUTES || 150);
 const INTERVAL_JITTER_MINUTES = Number(process.env.HOT_INTERVAL_JITTER_MINUTES ?? 20);
 const QUIET_START_HOUR = Number(process.env.HOT_QUIET_START_HOUR ?? 0);
-const QUIET_END_HOUR = Number(process.env.HOT_QUIET_END_HOUR ?? 4);
+const QUIET_END_HOUR = Number(process.env.HOT_QUIET_END_HOUR ?? 5);
+const REPORTS_ENABLED = process.env.REPORT_ENABLED !== 'false';
+// 热点速递轮次与固定行情分析时间点之间至少间隔的分钟数（默认 30 分钟）
+const REPORT_AVOID_MINUTES = Number(process.env.REPORT_AVOID_MINUTES ?? 30);
+const REPORT_MINUTES = REPORT_TASKS.map((task) => {
+  const [min, hour] = String(task.cron || '').trim().split(/\s+/);
+  const m = Number(min);
+  const h = Number(hour);
+  return Number.isInteger(m) && Number.isInteger(h) && m >= 0 && m < 60 && h >= 0 && h < 24
+    ? h * 60 + m
+    : null;
+}).filter((value) => value !== null);
 
 if (!Number.isFinite(BASE_INTERVAL_MINUTES) || BASE_INTERVAL_MINUTES < 5) {
   console.error('HOT_INTERVAL_MINUTES 必须是不小于 5 的数字');
@@ -49,6 +67,10 @@ if (
   QUIET_START_HOUR >= QUIET_END_HOUR
 ) {
   console.error('静默时段配置无效：需要 0 <= HOT_QUIET_START_HOUR < HOT_QUIET_END_HOUR <= 24');
+  process.exit(1);
+}
+if (!Number.isFinite(REPORT_AVOID_MINUTES) || REPORT_AVOID_MINUTES < 0) {
+  console.error('REPORT_AVOID_MINUTES 必须是不小于 0 的数字');
   process.exit(1);
 }
 
@@ -116,6 +138,13 @@ if (process.argv.includes('--check')) {
         timezone: TIMEZONE,
         format: FORCED_FORMAT || `random(${IMPACT_FORMATS.join(' / ')})`,
         avgMinutesPerDay: Math.round(((24 - (QUIET_END_HOUR - QUIET_START_HOUR)) * 60) / BASE_INTERVAL_MINUTES),
+        reportsEnabled: REPORTS_ENABLED,
+        reportTasks: REPORT_TASKS.map((task) => ({
+          id: task.id,
+          name: task.name,
+          cron: task.cron,
+          schedule: task.scheduleText,
+        })),
       },
       null,
       2
@@ -150,6 +179,46 @@ function msUntilQuietEnd(ms = Date.now()) {
   return Math.max(0, remainingSeconds * 1000 - msIntoSecond);
 }
 
+function reportTimeLabel(minuteOfDay) {
+  const h = String(Math.floor(minuteOfDay / 60)).padStart(2, '0');
+  const m = String(minuteOfDay % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+// 距离最近的固定行情分析时间点（前后 REPORT_AVOID_MINUTES 分钟内）则顺延到该时间点之后
+function shiftAwayFromReports(ms) {
+  if (!REPORTS_ENABLED || REPORT_AVOID_MINUTES <= 0 || !REPORT_MINUTES.length) {
+    return { nextAt: ms, moved: false, reportTime: '' };
+  }
+  let candidate = ms;
+  let moved = false;
+  let reportTime = '';
+  for (let guard = 0; guard < REPORT_MINUTES.length + 2; guard++) {
+    const { hour, minute, second } = zonedTime(candidate);
+    const local = hour * 60 + minute;
+    let nearest = null;
+    for (const reportMinute of REPORT_MINUTES) {
+      let diff = local - reportMinute;
+      if (diff > 720) diff -= 1440;
+      if (diff < -720) diff += 1440;
+      if (
+        Math.abs(diff) < REPORT_AVOID_MINUTES &&
+        (!nearest || Math.abs(diff) < Math.abs(nearest.diff))
+      ) {
+        nearest = { reportMinute, diff };
+      }
+    }
+    if (!nearest) return { nextAt: candidate, moved, reportTime };
+    if (!moved) reportTime = reportTimeLabel(nearest.reportMinute);
+    moved = true;
+    const targetMinute = (nearest.reportMinute + REPORT_AVOID_MINUTES) % 1440;
+    const deltaMinutes = (targetMinute - local + 1440) % 1440 || 1440;
+    const msIntoSecond = second * 1000 + (candidate % 1000);
+    candidate = candidate - msIntoSecond + deltaMinutes * 60 * 1000;
+  }
+  return { nextAt: candidate, moved, reportTime };
+}
+
 function formatTime(ms) {
   return new Date(ms).toLocaleString('zh-CN', { timeZone: TIMEZONE, hour12: false });
 }
@@ -179,6 +248,76 @@ function runStep(script, args = []) {
 }
 
 let running = false;
+let reportRunning = false;
+
+function reportPublishArgs() {
+  if (!PUBLISH_ENABLED) return ['--no-publish'];
+  if (TOUTIAO_ONLY) return ['--toutiao'];
+  if (BOTH) return ['--both'];
+  return [];
+}
+
+// 固定时间生成行情分析：与热点任务互斥执行，避免两个浏览器同时发布互相干扰。
+// 遇到周末/法定节假日休市时，改为发布一篇热点速递（可用 REPORT_HOLIDAY_FALLBACK=false 关闭）。
+async function runReportTask(task) {
+  if (reportRunning) {
+    log(`定时分析任务进行中，跳过：${task.label}`);
+    return;
+  }
+  reportRunning = true;
+  const started = Date.now();
+  try {
+    if (running) {
+      log(`${task.label}：等待当前热点任务结束后执行`);
+      while (running) await sleep(2000);
+    }
+
+    const session = await getMarketSessionStatus(task, { now: Date.now() });
+    if (!session.trading) {
+      if (process.env.REPORT_HOLIDAY_FALLBACK === 'false') {
+        log(`${task.label}：${session.reason}，跳过定时分析`);
+        return;
+      }
+      log(`${task.label}：${session.reason}，改为发布热点速递`);
+      const ok = await runOnce();
+      log(
+        ok
+          ? `热点速递兜底完成（替代 ${task.label}），耗时 ${Math.round((Date.now() - started) / 1000)} 秒`
+          : `热点速递兜底失败（替代 ${task.label}），等待下一轮`
+      );
+      return;
+    }
+
+    log(`开始定时分析：${task.label}（${task.id}，${session.reason}）`);
+    await runStep('scripts/scheduled-report.js', [`--type=${task.id}`, ...reportPublishArgs()]);
+    log(`定时分析完成：${task.label}，耗时 ${Math.round((Date.now() - started) / 1000)} 秒`);
+  } catch (err) {
+    log(`定时分析失败：${task.label}：${err.message}`);
+  } finally {
+    reportRunning = false;
+  }
+}
+
+function registerReportTasks() {
+  if (!REPORTS_ENABLED) {
+    log('定时行情分析已关闭（REPORT_ENABLED=false）');
+    return;
+  }
+  for (const task of REPORT_TASKS) {
+    if (!cron.validate(task.cron)) {
+      log(`定时分析「${task.label}」cron 无效：${task.cron}，已跳过`);
+      continue;
+    }
+    cron.schedule(
+      task.cron,
+      () => {
+        void runReportTask(task);
+      },
+      { timezone: TIMEZONE }
+    );
+    log(`已注册定时分析：${task.label}（${task.scheduleText}，cron=${task.cron}）`);
+  }
+}
 
 let lastFormatId = FORCED_FORMAT || 'format-1';
 
@@ -370,7 +509,8 @@ async function runOnce() {
   }
 }
 
-// 计算下一次发送时间：基准间隔 + 随机偏移，落在静默时段则顺延到静默结束
+// 计算下一次发送时间：基准间隔 + 随机偏移；
+// 落在静默时段顺延到静默结束；落在固定行情分析时间点前后 REPORT_AVOID_MINUTES 分钟内则顺延避让
 function computeNextRun(from = Date.now()) {
   const offsetMinutes =
     INTERVAL_JITTER_MINUTES > 0
@@ -383,7 +523,20 @@ function computeNextRun(from = Date.now()) {
     nextAt += msUntilQuietEnd(nextAt);
     pushedFromQuiet = true;
   }
-  return { nextAt, intervalMinutes, offsetMinutes, pushedFromQuiet };
+  const avoided = shiftAwayFromReports(nextAt);
+  nextAt = avoided.nextAt;
+  if (isQuietTime(nextAt)) {
+    nextAt += msUntilQuietEnd(nextAt);
+    pushedFromQuiet = true;
+  }
+  return {
+    nextAt,
+    intervalMinutes,
+    offsetMinutes,
+    pushedFromQuiet,
+    pushedFromReport: avoided.moved,
+    avoidedReportTime: avoided.reportTime,
+  };
 }
 
 function scheduleNext() {
@@ -394,6 +547,10 @@ function scheduleNext() {
     }${plan.offsetMinutes} 分钟，间隔 ${plan.intervalMinutes} 分钟${
       plan.pushedFromQuiet
         ? `；落在 ${QUIET_START_HOUR}:00-${QUIET_END_HOUR}:00 静默时段，顺延至 ${QUIET_END_HOUR}:00`
+        : ''
+    }${
+      plan.pushedFromReport
+        ? `；避开 ${plan.avoidedReportTime} 定时分析，至少间隔 ${REPORT_AVOID_MINUTES} 分钟`
         : ''
     }）`
   );
@@ -410,6 +567,18 @@ function scheduleNext() {
       setTimeout(tick, Math.max(1000, wait));
       return;
     }
+    // 兜底：唤醒时若靠近定时分析时间点，避让到安全时间后再执行
+    const safe = shiftAwayFromReports(Date.now());
+    if (safe.moved && safe.nextAt - Date.now() > 1000) {
+      log(
+        `当前靠近 ${safe.reportTime || '定时分析'} 时间点，热点任务至少间隔 ${REPORT_AVOID_MINUTES} 分钟，顺延至 ${formatTime(
+          safe.nextAt
+        )}`
+      );
+      setTimeout(tick, Math.max(1000, safe.nextAt - Date.now()));
+      return;
+    }
+    while (reportRunning) await sleep(2000);
     await runOnce();
     scheduleNext();
   };
@@ -417,9 +586,52 @@ function scheduleNext() {
   setTimeout(tick, Math.max(0, plan.nextAt - Date.now()));
 }
 
+const planAtArg = process.argv.find((arg) => arg.startsWith('--plan-at='));
+if (process.argv.includes('--plan') || planAtArg) {
+  const from = planAtArg ? Date.parse(planAtArg.slice('--plan-at='.length)) : Date.now();
+  const plan = computeNextRun(Number.isFinite(from) ? from : Date.now());
+  console.log(
+    JSON.stringify(
+      {
+        from: formatTime(Number.isFinite(from) ? from : Date.now()),
+        nextRun: formatTime(plan.nextAt),
+        intervalMinutes: plan.intervalMinutes,
+        pushedFromQuiet: plan.pushedFromQuiet,
+        pushedFromReport: plan.pushedFromReport,
+        avoidedReportTime: plan.avoidedReportTime,
+        reportAvoidMinutes: REPORT_AVOID_MINUTES,
+        reportTimes: REPORT_MINUTES.map(reportTimeLabel),
+      },
+      null,
+      2
+    )
+  );
+  process.exit(0);
+}
+
 if (process.argv.includes('--now')) {
   const ok = await runOnce();
   process.exit(ok ? 0 : 1);
+}
+
+const reportArg = process.argv.find((arg) => arg.startsWith('--report='));
+if (reportArg) {
+  const reportId = reportArg.slice('--report='.length).trim();
+  const reportTask = findReportTask(reportId);
+  if (!reportTask) {
+    console.error(`未知报告类型：${reportId || '(空)'}，可选：${REPORT_TASKS.map((t) => t.id).join(' / ')}`);
+    process.exit(1);
+  }
+  try {
+    const extra = ['--no-publish', '--draft', '--force', '--toutiao', '--both'].filter((flag) =>
+      process.argv.includes(flag)
+    );
+    await runStep('scripts/scheduled-report.js', [`--type=${reportTask.id}`, ...reportPublishArgs(), ...extra]);
+    process.exit(0);
+  } catch (err) {
+    console.error(`定时分析失败：${err.message}`);
+    process.exit(1);
+  }
 }
 
 log(
@@ -427,7 +639,7 @@ log(
     BASE_INTERVAL_MINUTES - INTERVAL_JITTER_MINUTES
   }~${BASE_INTERVAL_MINUTES + INTERVAL_JITTER_MINUTES} 分钟），${QUIET_START_HOUR}:00-${
     QUIET_END_HOUR
-  }:00 不发送，时区 ${TIMEZONE}，发布=${publishTargetText()}，内容结构=${
+  }:00 不发送，与固定分析时间点至少间隔 ${REPORT_AVOID_MINUTES} 分钟，时区 ${TIMEZONE}，发布=${publishTargetText()}，内容结构=${
     FORCED_FORMAT || `随机(${IMPACT_FORMATS.join('/')})`
   }`
 );
@@ -436,6 +648,9 @@ if (FORCED_FORMAT && !IMPACT_FORMATS.includes(FORCED_FORMAT)) {
   log(`注意：HOT_FORMAT=${FORCED_FORMAT} 不含「会产生什么影响」板块，可能不满足完整分享要求`);
 }
 
+registerReportTasks();
+
+let initialDeferred = false;
 if (RUN_ON_START) {
   if (isQuietTime()) {
     log(
@@ -444,10 +659,26 @@ if (RUN_ON_START) {
       )}`
     );
   } else {
-    await runOnce();
+    const safe = shiftAwayFromReports(Date.now());
+    if (safe.moved) {
+      initialDeferred = true;
+      const wait = Math.max(1000, safe.nextAt - Date.now());
+      log(
+        `当前靠近 ${safe.reportTime || '定时分析'} 时间点，启动首轮至少间隔 ${REPORT_AVOID_MINUTES} 分钟，顺延至 ${formatTime(
+          safe.nextAt
+        )}`
+      );
+      setTimeout(async () => {
+        while (reportRunning) await sleep(2000);
+        await runOnce();
+        scheduleNext();
+      }, wait);
+    } else {
+      await runOnce();
+    }
   }
 } else {
   log('已跳过启动首轮（HOT_RUN_ON_START=false）');
 }
 
-scheduleNext();
+if (!initialDeferred) scheduleNext();
